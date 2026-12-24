@@ -645,17 +645,16 @@ class TestPreflightAndOverallTimeout:
             assert limiter.waiters == 0
             assert limiter.inflight == 1
 
-            # 释放 a1 后，a2 共享产物、b 顺利拿到唯一槽位执行
+            # 释放 a1 并等待 a1/a2 完整释放唯一槽位后，b 顺利拿到唯一槽位执行且零排队等待
             release_a.set()
-            t_b = asyncio.create_task(
-                hooks.build_video_blocks(
-                    [_part(f"[Video Attachment: name b.mp4, path {vid_b}]")],
-                    config=cfg,
-                    cache_root=str(tmp_path),
-                    limiter=limiter,
-                )
+            res_a1, res_a2 = await asyncio.gather(t_a1, t_a2)
+            res_b = await hooks.build_video_blocks(
+                [_part(f"[Video Attachment: name b.mp4, path {vid_b}]")],
+                config=cfg,
+                cache_root=str(tmp_path),
+                limiter=limiter,
             )
-            return await asyncio.gather(t_a1, t_a2, t_b)
+            return res_a1, res_a2, res_b
 
         try:
             (prep_a1, _, fail_a1), (prep_a2, _, fail_a2), (prep_b, _, fail_b) = (
