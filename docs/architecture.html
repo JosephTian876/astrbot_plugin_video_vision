@@ -1,0 +1,609 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>astrbot_plugin_video_vision 架构图</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: #f8fafc;
+      color: #0f172a;
+      font-family: "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", system-ui, -apple-system, sans-serif;
+      padding: 20px 24px 24px;
+      width: 1440px;
+      -webkit-font-smoothing: antialiased;
+    }
+    .header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 14px;
+      padding: 0 4px;
+    }
+    .header-left {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .title-dot {
+      width: 11px;
+      height: 11px;
+      border-radius: 50%;
+      background: #0891b2;
+      box-shadow: 0 0 0 3px rgba(8, 145, 178, 0.16);
+      flex: none;
+    }
+    .title-main {
+      font-size: 21px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+      color: #0f172a;
+      font-family: "Cascadia Mono", "Consolas", "Microsoft YaHei UI", monospace;
+    }
+    .title-sub {
+      font-size: 14px;
+      font-weight: 500;
+      color: #64748b;
+      margin-left: 2px;
+    }
+    .meta-pills {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 11px;
+      border-radius: 999px;
+      background: #ffffff;
+      border: 1px solid #cbd5e1;
+      font-size: 12px;
+      font-weight: 600;
+      color: #334155;
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+    }
+    .pill-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+    }
+    .stage-card {
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-radius: 16px;
+      box-shadow: 0 2px 12px rgba(15, 23, 42, 0.05);
+      overflow: hidden;
+      margin-bottom: 14px;
+    }
+    svg.arch-svg {
+      display: block;
+      width: 1392px;
+      height: 696px;
+    }
+    .mono {
+      font-family: "Cascadia Mono", "Consolas", ui-monospace, monospace;
+    }
+    .sans {
+      font-family: "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", sans-serif;
+    }
+    .summary-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 14px;
+    }
+    .summary-card {
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-radius: 14px;
+      padding: 15px 18px 16px;
+      box-shadow: 0 1px 4px rgba(15, 23, 42, 0.04);
+    }
+    .summary-title {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 14px;
+      font-weight: 700;
+      color: #0f172a;
+      margin-bottom: 10px;
+    }
+    .summary-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      flex: none;
+    }
+    .summary-list {
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .summary-list li {
+      position: relative;
+      padding-left: 13px;
+      font-size: 12.2px;
+      line-height: 1.5;
+      color: #475569;
+    }
+    .summary-list li::before {
+      content: "•";
+      position: absolute;
+      left: 0;
+      top: 0;
+      color: #94a3b8;
+      font-weight: 700;
+    }
+    .summary-list code {
+      font-family: "Cascadia Mono", "Consolas", monospace;
+      font-size: 11.4px;
+      background: #f1f5f9;
+      color: #0f172a;
+      padding: 1px 4px;
+      border-radius: 4px;
+    }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <div class="header-left">
+      <span class="title-dot"></span>
+      <span class="title-main">astrbot_plugin_video_vision</span>
+      <span class="title-sub">基米看得见视频 · 系统架构</span>
+    </div>
+    <div class="meta-pills">
+      <span class="pill"><span class="pill-dot" style="background:#0891b2"></span>MIT · AstrBot 插件</span>
+      <span class="pill"><span class="pill-dot" style="background:#059669"></span>双模式原生/视觉理解</span>
+      <span class="pill"><span class="pill-dot" style="background:#e11d48"></span>SSRF 防护 + 并发限流</span>
+      <span class="pill"><span class="pill-dot" style="background:#d97706"></span>只读陪伴宿主状态接口</span>
+    </div>
+  </div>
+
+  <div class="stage-card">
+    <svg class="arch-svg" viewBox="0 0 1392 696" xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <pattern id="grid-vv" width="28" height="28" patternUnits="userSpaceOnUse">
+          <path d="M 28 0 L 0 0 0 28" fill="none" stroke="#eef2f6" stroke-width="1" />
+        </pattern>
+        <marker id="arr-slate" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#64748b" />
+        </marker>
+        <marker id="arr-cyan" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#0891b2" />
+        </marker>
+        <marker id="arr-emerald" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#059669" />
+        </marker>
+        <marker id="arr-rose" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#e11d48" />
+        </marker>
+        <marker id="arr-purple" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#7c3aed" />
+        </marker>
+        <marker id="arr-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#d97706" />
+        </marker>
+        <filter id="card-shadow" x="-4%" y="-6%" width="108%" height="116%">
+          <feDropShadow dx="0" dy="1.5" stdDeviation="2.2" flood-color="#0f172a" flood-opacity="0.06" />
+        </filter>
+      </defs>
+
+      <!-- Subtle grid background -->
+      <rect x="0" y="0" width="1392" height="696" fill="url(#grid-vv)" />
+
+      <!-- Dashed Plugin Internal Boundary -->
+      <rect x="224" y="24" width="934" height="608" rx="16"
+            fill="rgba(255, 251, 235, 0.28)" stroke="#d97706" stroke-width="1.6" stroke-dasharray="7 5" />
+      <rect x="240" y="13" width="698" height="22" rx="6" fill="#ffffff" />
+      <text x="250" y="28" class="mono" font-size="11.5" font-weight="600" fill="#b45309">
+        core/：除 injector.py 使用 astrbot.api.logger 外零框架依赖 · 全仓零内置 logging · 临时块不落历史
+      </text>
+
+      <!-- ==================== CONNECTIONS (drawn below cards, ZERO crossings) ==================== -->
+
+      <!-- Left 1 (Video Input) -> Col1 1 (main.py) -->
+      <path d="M 192 98 L 240 98" fill="none" stroke="#0891b2" stroke-width="2" marker-end="url(#arr-cyan)" />
+
+      <!-- Left 2 (/videotest) -> Col1 1 (main.py) cleanly inside x=212 -->
+      <path d="M 192 246 L 212 246 L 212 134 L 240 134" fill="none" stroke="#0891b2" stroke-width="1.8" stroke-dasharray="5 3" marker-end="url(#arr-cyan)" />
+
+      <!-- Col1 1 (main.py) -> Col1 2 (hooks/llm_request.py) -->
+      <path d="M 358 158 L 358 190" fill="none" stroke="#059669" stroke-width="2" marker-end="url(#arr-emerald)" />
+
+      <!-- Col1 2 (hooks/llm_request.py) <-> Col1 3 (core/media.py) -->
+      <path d="M 358 310 L 358 340" fill="none" stroke="#e11d48" stroke-width="1.8" marker-start="url(#arr-rose)" marker-end="url(#arr-rose)" />
+
+      <!-- Left 3 (ffmpeg / ref CDN) <-> Col1 3 (core/media.py) -->
+      <path d="M 198 400 L 240 400" fill="none" stroke="#e11d48" stroke-width="1.8" marker-start="url(#arr-rose)" marker-end="url(#arr-rose)" />
+
+      <!-- Left 4 (Companion Host) <-> Col1 4 (hooks/status.py) -->
+      <path d="M 198 548 L 240 548" fill="none" stroke="#d97706" stroke-width="2" marker-start="url(#arr-amber)" marker-end="url(#arr-amber)" />
+
+      <!-- Col1 1 (main.py) -> Col2 1 (core/diagnostics.py) -->
+      <path d="M 470 102 L 542 102" fill="none" stroke="#0891b2" stroke-width="1.9" stroke-dasharray="5 3" marker-end="url(#arr-cyan)" />
+
+      <!-- Col1 2 (hooks/llm_request.py) -> Col2 2 (placeholder · decide) -->
+      <path d="M 470 250 L 542 250" fill="none" stroke="#059669" stroke-width="2" marker-end="url(#arr-emerald)" />
+
+      <!-- Col2 2 (placeholder · decide) -> Col2 1 (core/diagnostics.py) UP -->
+      <path d="M 668 194 L 668 160" fill="none" stroke="#0891b2" stroke-width="1.8" stroke-dasharray="4 3" marker-end="url(#arr-cyan)" />
+
+      <!-- Col2 2 (placeholder · decide) -> Col2 3 (injector · limits) DOWN -->
+      <path d="M 668 304 L 668 340" fill="none" stroke="#059669" stroke-width="2" marker-end="url(#arr-emerald)" />
+
+      <!-- Col1 3 (core/media.py) -> Col2 3 (injector · limits) straight horizontal -->
+      <path d="M 470 404 L 542 404" fill="none" stroke="#e11d48" stroke-width="1.9" marker-end="url(#arr-rose)" />
+
+      <!-- Col2 -> Col3 channel (x=818, 4 strictly disjoint y-bands) -->
+      <!-- Band A (y=101..220): Col2 2 (placeholder · decide) -> Col3 1 (YIELD) -->
+      <path d="M 788 220 L 818 220 L 818 101 L 844 101" fill="none" stroke="#0891b2" stroke-width="1.8" stroke-dasharray="5 3" marker-end="url(#arr-cyan)" />
+
+      <!-- Band B (y=250..370): Col2 3 (injector · limits) -> Col3 2 (GEMINI native) -->
+      <path d="M 788 370 L 818 370 L 818 250 L 844 250" fill="none" stroke="#059669" stroke-width="2" marker-end="url(#arr-emerald)" />
+
+      <!-- Band C (y=404): Col2 3 (injector · limits) -> Col3 3 (OPENAI compat) -->
+      <path d="M 788 404 L 844 404" fill="none" stroke="#d97706" stroke-width="2" marker-end="url(#arr-amber)" />
+
+      <!-- Band D (y=438..548): Col2 4 (vision_cache.py) <-> Col3 3 (OPENAI compat) -->
+      <path d="M 794 548 L 818 548 L 818 438 L 844 438" fill="none" stroke="#7c3aed" stroke-width="1.9" marker-start="url(#arr-purple)" marker-end="url(#arr-purple)" />
+
+      <!-- Col3 3 (OPENAI compat) -> Col3 4 (SAFETY: mark_as_temp & Fallback) -->
+      <path d="M 992 462 L 992 494" fill="none" stroke="#e11d48" stroke-width="2" marker-end="url(#arr-rose)" />
+
+      <!-- Col3 -> Right External Targets -->
+      <path d="M 1134 101 L 1184 101" fill="none" stroke="#64748b" stroke-width="1.8" stroke-dasharray="5 3" marker-end="url(#arr-slate)" />
+      <path d="M 1134 250 L 1184 250" fill="none" stroke="#059669" stroke-width="2" marker-end="url(#arr-emerald)" />
+      <path d="M 1140 404 L 1184 404" fill="none" stroke="#d97706" stroke-width="1.9" marker-start="url(#arr-amber)" marker-end="url(#arr-amber)" />
+      <path d="M 1134 548 L 1184 548" fill="none" stroke="#0891b2" stroke-width="2" marker-end="url(#arr-cyan)" />
+
+      <!-- ==================== EXTERNAL NODES (LEFT) ==================== -->
+
+      <!-- Video / File Message Input -->
+      <g filter="url(#card-shadow)">
+        <rect x="24" y="52" width="168" height="104" rx="12" fill="#f1f5f9" stroke="#64748b" stroke-width="1.6" />
+        <rect x="36" y="63" width="42" height="17" rx="4" fill="#ffffff" stroke="#94a3b8" stroke-width="1" />
+        <text x="57" y="75" text-anchor="middle" class="mono" font-size="9.5" font-weight="700" fill="#475569">INPUT</text>
+        <text x="108" y="96" text-anchor="middle" class="sans" font-size="13.2" font-weight="700" fill="#0f172a">视频 / 文件消息</text>
+        <text x="108" y="116" text-anchor="middle" class="sans" font-size="10.8" fill="#475569">Video · File · 引用 ref</text>
+        <text x="108" y="134" text-anchor="middle" class="mono" font-size="9.8" fill="#64748b">extra_user_content_parts</text>
+      </g>
+
+      <!-- Admin Diagnostic Command -->
+      <g filter="url(#card-shadow)">
+        <rect x="24" y="198" width="168" height="104" rx="12" fill="#f1f5f9" stroke="#64748b" stroke-width="1.6" />
+        <rect x="36" y="209" width="42" height="17" rx="4" fill="#ffffff" stroke="#67e8f9" stroke-width="1" />
+        <text x="57" y="221" text-anchor="middle" class="mono" font-size="9.5" font-weight="700" fill="#0891b2">ADMIN</text>
+        <text x="108" y="242" text-anchor="middle" class="mono" font-size="13" font-weight="700" fill="#0f172a">/videotest 诊断</text>
+        <text x="108" y="262" text-anchor="middle" class="sans" font-size="10.8" fill="#475569">引用 / 同消息 / 路径入口</text>
+        <text x="108" y="280" text-anchor="middle" class="sans" font-size="10.4" fill="#64748b">绕过缓存 · 实测真实链路</text>
+      </g>
+
+      <!-- Local ffmpeg & Remote Ref CDN -->
+      <g filter="url(#card-shadow)">
+        <rect x="24" y="346" width="168" height="108" rx="12" fill="#f1f5f9" stroke="#64748b" stroke-width="1.6" />
+        <rect x="36" y="357" width="44" height="17" rx="4" fill="#ffffff" stroke="#fda4af" stroke-width="1" />
+        <text x="58" y="369" text-anchor="middle" class="mono" font-size="9.5" font-weight="700" fill="#e11d48">MEDIA</text>
+        <text x="108" y="391" text-anchor="middle" class="sans" font-size="13" font-weight="700" fill="#0f172a">ffmpeg / 远端 ref</text>
+        <text x="108" y="411" text-anchor="middle" class="sans" font-size="10.8" fill="#475569">ffprobe · x264 · 压缩缓存</text>
+        <text x="108" y="429" text-anchor="middle" class="sans" font-size="10.4" fill="#64748b">公网 http(s) 独占临时目录</text>
+      </g>
+
+      <!-- Companion Host -->
+      <g filter="url(#card-shadow)">
+        <rect x="24" y="498" width="168" height="100" rx="12" fill="#f1f5f9" stroke="#64748b" stroke-width="1.6" />
+        <rect x="36" y="509" width="48" height="17" rx="4" fill="#ffffff" stroke="#fcd34d" stroke-width="1" />
+        <text x="60" y="521" text-anchor="middle" class="mono" font-size="9.5" font-weight="700" fill="#b45309">ECOSYS</text>
+        <text x="108" y="542" text-anchor="middle" class="sans" font-size="13.2" font-weight="700" fill="#0f172a">陪伴插件宿主</text>
+        <text x="108" y="562" text-anchor="middle" class="mono" font-size="10.2" fill="#475569">extension_api 探测</text>
+        <text x="108" y="580" text-anchor="middle" class="sans" font-size="10.4" fill="#64748b">鸭子类型只读 · 未登记零开销</text>
+      </g>
+
+      <!-- ==================== INTERNAL COLUMN 1 ==================== -->
+
+      <!-- main.py -->
+      <g filter="url(#card-shadow)">
+        <rect x="246" y="48" width="224" height="110" rx="12" fill="#ecfeff" stroke="#0891b2" stroke-width="2" />
+        <rect x="258" y="59" width="42" height="17" rx="4" fill="#ffffff" stroke="#67e8f9" stroke-width="1" />
+        <text x="279" y="71" text-anchor="middle" class="mono" font-size="9.5" font-weight="700" fill="#0891b2">ENTRY</text>
+        <text x="458" y="71" text-anchor="end" class="sans" font-size="10.2" fill="#0e7490">插件壳与装配</text>
+        <text x="358" y="93" text-anchor="middle" class="mono" font-size="14" font-weight="700" fill="#0f172a">main.py</text>
+        <text x="358" y="113" text-anchor="middle" class="mono" font-size="10.4" fill="#334155">on_llm_request (-300000)</text>
+        <text x="358" y="131" text-anchor="middle" class="sans" font-size="10.8" fill="#334155">VideoConfig 校验收敛 + /videotest</text>
+        <text x="358" y="148" text-anchor="middle" class="sans" font-size="10.4" fill="#0e7490">装配 SlotLimiter / VisionCache</text>
+      </g>
+
+      <!-- hooks/llm_request.py -->
+      <g filter="url(#card-shadow)">
+        <rect x="246" y="196" width="224" height="112" rx="12" fill="#ecfdf5" stroke="#059669" stroke-width="1.9" />
+        <rect x="258" y="207" width="38" height="17" rx="4" fill="#ffffff" stroke="#6ee7b7" stroke-width="1" />
+        <text x="277" y="219" text-anchor="middle" class="mono" font-size="9.5" font-weight="700" fill="#059669">HOOK</text>
+        <text x="458" y="219" text-anchor="end" class="sans" font-size="10.2" fill="#047857">主流程编排</text>
+        <text x="358" y="241" text-anchor="middle" class="mono" font-size="12.6" font-weight="700" fill="#0f172a">hooks/llm_request.py</text>
+        <text x="358" y="261" text-anchor="middle" class="sans" font-size="10.8" fill="#334155">selected_provider 优先选模解析</text>
+        <text x="358" y="279" text-anchor="middle" class="sans" font-size="10.8" fill="#334155">ref 配额前置筛选 · 幂等 _DONE_ATTR</text>
+        <text x="358" y="297" text-anchor="middle" class="sans" font-size="10.4" fill="#047857">原地 append · 兼容陪伴富化链</text>
+      </g>
+
+      <!-- core/media.py -->
+      <g filter="url(#card-shadow)">
+        <rect x="246" y="346" width="224" height="112" rx="12" fill="#fff1f2" stroke="#e11d48" stroke-width="1.8" />
+        <rect x="258" y="357" width="42" height="17" rx="4" fill="#ffffff" stroke="#fda4af" stroke-width="1" />
+        <text x="279" y="369" text-anchor="middle" class="mono" font-size="9.5" font-weight="700" fill="#e11d48">GUARD</text>
+        <text x="458" y="369" text-anchor="end" class="sans" font-size="10.2" fill="#be123c">探测安全转码</text>
+        <text x="358" y="391" text-anchor="middle" class="mono" font-size="13.2" font-weight="700" fill="#0f172a">core/media.py</text>
+        <text x="358" y="411" text-anchor="middle" class="sans" font-size="10.8" fill="#334155">ref SSRF 防护 + 跳数/体积硬拦截</text>
+        <text x="358" y="429" text-anchor="middle" class="sans" font-size="10.6" fill="#334155">容器魔数嗅探真实 MIME（防误报）</text>
+        <text x="358" y="447" text-anchor="middle" class="sans" font-size="10.3" fill="#be123c">ffmpeg -fs 硬上限 · 内容哈希缓存</text>
+      </g>
+
+      <!-- hooks/status.py -->
+      <g filter="url(#card-shadow)">
+        <rect x="246" y="498" width="224" height="100" rx="12" fill="#fffbeb" stroke="#d97706" stroke-width="1.8" />
+        <rect x="258" y="509" width="48" height="17" rx="4" fill="#ffffff" stroke="#fcd34d" stroke-width="1" />
+        <text x="282" y="521" text-anchor="middle" class="mono" font-size="9.5" font-weight="700" fill="#b45309">STATUS</text>
+        <text x="458" y="521" text-anchor="end" class="sans" font-size="10.2" fill="#b45309">同步只读门面</text>
+        <text x="358" y="543" text-anchor="middle" class="mono" font-size="13.2" font-weight="700" fill="#0f172a">hooks/status.py</text>
+        <text x="358" y="563" text-anchor="middle" class="mono" font-size="10.4" fill="#334155">companion_v2_status()</text>
+        <text x="358" y="581" text-anchor="middle" class="sans" font-size="10.4" fill="#92400e">仅回四标量 · 零配置密钥路径泄露</text>
+      </g>
+
+      <!-- ==================== INTERNAL COLUMN 2 ==================== -->
+
+      <!-- core/diagnostics.py -->
+      <g filter="url(#card-shadow)">
+        <rect x="548" y="48" width="240" height="106" rx="12" fill="#ecfeff" stroke="#0891b2" stroke-width="1.8" />
+        <rect x="560" y="59" width="50" height="17" rx="4" fill="#ffffff" stroke="#67e8f9" stroke-width="1" />
+        <text x="585" y="71" text-anchor="middle" class="mono" font-size="9.5" font-weight="700" fill="#0891b2">REPORT</text>
+        <text x="776" y="71" text-anchor="end" class="sans" font-size="10.2" fill="#0e7490">纯渲染层</text>
+        <text x="668" y="93" text-anchor="middle" class="mono" font-size="13" font-weight="700" fill="#0f172a">core/diagnostics.py</text>
+        <text x="668" y="113" text-anchor="middle" class="sans" font-size="10.8" fill="#334155">/videotest 报告 · 配置修正 · 队列摘要</text>
+        <text x="668" y="132" text-anchor="middle" class="sans" font-size="10.4" fill="#0e7490">规避陪伴出站复核字段正则守卫</text>
+      </g>
+
+      <!-- core/placeholder.py & core/decide.py -->
+      <g filter="url(#card-shadow)">
+        <rect x="548" y="194" width="240" height="110" rx="12" fill="#ecfdf5" stroke="#059669" stroke-width="1.8" />
+        <rect x="560" y="205" width="48" height="17" rx="4" fill="#ffffff" stroke="#6ee7b7" stroke-width="1" />
+        <text x="584" y="217" text-anchor="middle" class="mono" font-size="9.5" font-weight="700" fill="#059669">DECIDE</text>
+        <text x="776" y="217" text-anchor="end" class="sans" font-size="10.2" fill="#047857">唯一真相源</text>
+        <text x="668" y="239" text-anchor="middle" class="mono" font-size="12.6" font-weight="700" fill="#0f172a">placeholder · decide</text>
+        <text x="668" y="259" text-anchor="middle" class="sans" font-size="11" fill="#334155">解析 Video / File(排除.ts) / ref</text>
+        <text x="668" y="278" text-anchor="middle" class="sans" font-size="10.6" fill="#047857">classify() 统一输出 MediaPlan 与短原因</text>
+      </g>
+
+      <!-- core/injector.py & core/limits.py -->
+      <g filter="url(#card-shadow)">
+        <rect x="548" y="346" width="240" height="116" rx="12" fill="#ecfdf5" stroke="#059669" stroke-width="2" />
+        <rect x="560" y="357" width="54" height="17" rx="4" fill="#ffffff" stroke="#6ee7b7" stroke-width="1" />
+        <text x="587" y="369" text-anchor="middle" class="mono" font-size="9.5" font-weight="700" fill="#059669">PREPARE</text>
+        <text x="776" y="369" text-anchor="end" class="sans" font-size="10.2" fill="#047857">限流与编码</text>
+        <text x="668" y="391" text-anchor="middle" class="mono" font-size="12.6" font-weight="700" fill="#0f172a">injector.py · limits.py</text>
+        <text x="668" y="411" text-anchor="middle" class="sans" font-size="10.8" fill="#334155">AsyncSingleFlight 预占槽并发合并</text>
+        <text x="668" y="429" text-anchor="middle" class="sans" font-size="10.8" fill="#334155">SlotLimiter 令牌队列 + 专属线程池</text>
+        <text x="668" y="447" text-anchor="middle" class="sans" font-size="10.4" fill="#047857">取消安全还槽 · 18MB data URI 硬上限</text>
+      </g>
+
+      <!-- core/vision_cache.py -->
+      <g filter="url(#card-shadow)">
+        <rect x="548" y="498" width="240" height="100" rx="12" fill="#f5f3ff" stroke="#7c3aed" stroke-width="1.8" />
+        <rect x="560" y="509" width="44" height="17" rx="4" fill="#ffffff" stroke="#c4b5fd" stroke-width="1" />
+        <text x="582" y="521" text-anchor="middle" class="mono" font-size="9.5" font-weight="700" fill="#7c3aed">CACHE</text>
+        <text x="776" y="521" text-anchor="end" class="sans" font-size="10.2" fill="#6d28d9">纯内存 TTL+LRU</text>
+        <text x="668" y="543" text-anchor="middle" class="mono" font-size="13" font-weight="700" fill="#0f172a">core/vision_cache.py</text>
+        <text x="668" y="563" text-anchor="middle" class="sans" font-size="10.8" fill="#334155">仅 openai_compat 生效 · 同 key 合并</text>
+        <text x="668" y="582" text-anchor="middle" class="sans" font-size="10.4" fill="#6d28d9">8 维键含 MIME 与 key 指纹 · 诊断绕过</text>
+      </g>
+
+      <!-- ==================== INTERNAL COLUMN 3 (YIELD, MODES & SAFETY) ==================== -->
+
+      <!-- Native Core Yield -->
+      <g filter="url(#card-shadow)">
+        <rect x="850" y="48" width="284" height="106" rx="12" fill="#ecfeff" stroke="#0891b2" stroke-width="1.8" />
+        <rect x="862" y="59" width="46" height="18" rx="4" fill="#0891b2" />
+        <text x="885" y="72" text-anchor="middle" class="mono" font-size="9.5" font-weight="700" fill="#ffffff">YIELD</text>
+        <text x="1022" y="73" text-anchor="middle" class="sans" font-size="13" font-weight="700" fill="#0f172a">核心原生视频自动让位</text>
+        <text x="992" y="98" text-anchor="middle" class="sans" font-size="11" fill="#334155">判据：req.video_urls 非空且含 video 模态</text>
+        <text x="992" y="117" text-anchor="middle" class="sans" font-size="11" fill="#334155">零转码零重复付费 · 仍改写占位隐藏路径</text>
+        <text x="992" y="136" text-anchor="middle" class="sans" font-size="10.3" fill="#0e7490">不设 _DONE_ATTR · 降级重试仍可补注入</text>
+      </g>
+
+      <!-- Mode B: Gemini Native -->
+      <g filter="url(#card-shadow)">
+        <rect x="850" y="194" width="284" height="110" rx="12" fill="#ecfdf5" stroke="#059669" stroke-width="1.8" />
+        <rect x="862" y="205" width="52" height="18" rx="4" fill="#059669" />
+        <text x="888" y="218" text-anchor="middle" class="mono" font-size="9.5" font-weight="700" fill="#ffffff">GEMINI</text>
+        <text x="1024" y="219" text-anchor="middle" class="sans" font-size="13" font-weight="700" fill="#0f172a">gemini_native 原生模式</text>
+        <text x="992" y="244" text-anchor="middle" class="sans" font-size="11" fill="#334155">视觉凭据未配齐时自动平滑降级至此模式</text>
+        <text x="992" y="263" text-anchor="middle" class="sans" font-size="11" fill="#334155">校验 Gemini 系白名单 + audio 模态声明</text>
+        <text x="992" y="282" text-anchor="middle" class="sans" font-size="10.4" fill="#047857">借道 AudioURLPart.mark_as_temp() 原片直传</text>
+      </g>
+
+      <!-- Mode A: OpenAI Compat -->
+      <g filter="url(#card-shadow)">
+        <rect x="850" y="344" width="284" height="118" rx="12" fill="#fffbeb" stroke="#d97706" stroke-width="2" />
+        <rect x="862" y="355" width="52" height="18" rx="4" fill="#d97706" />
+        <text x="888" y="368" text-anchor="middle" class="mono" font-size="9.5" font-weight="700" fill="#ffffff">OPENAI</text>
+        <text x="1024" y="369" text-anchor="middle" class="sans" font-size="13" font-weight="700" fill="#0f172a">openai_compat 默认模式</text>
+        <text x="992" y="394" text-anchor="middle" class="sans" font-size="11" fill="#334155">openai_vision.py：Chat / Responses 双协议</text>
+        <text x="992" y="413" text-anchor="middle" class="sans" font-size="11" fill="#334155">image_url / input_image + data:video/*</text>
+        <text x="992" y="432" text-anchor="middle" class="sans" font-size="10.8" fill="#334155">携带用户提问（剔除 &lt;attachment&gt;）· 密钥脱敏</text>
+        <text x="992" y="450" text-anchor="middle" class="sans" font-size="10.4" fill="#92400e">过滤思考段 · 16KB 响应截断保护</text>
+      </g>
+
+      <!-- Non-Persistent Injection & Graceful Degradation -->
+      <g filter="url(#card-shadow)">
+        <rect x="850" y="498" width="284" height="100" rx="12" fill="#fff1f2" stroke="#e11d48" stroke-width="1.8" />
+        <rect x="862" y="509" width="52" height="18" rx="4" fill="#e11d48" />
+        <text x="888" y="522" text-anchor="middle" class="mono" font-size="9.5" font-weight="700" fill="#ffffff">SAFETY</text>
+        <text x="1024" y="523" text-anchor="middle" class="sans" font-size="13" font-weight="700" fill="#0f172a">临时块注入与失败降级</text>
+        <text x="992" y="548" text-anchor="middle" class="sans" font-size="11" fill="#334155">TextPart.mark_as_temp() 标记 _no_save</text>
+        <text x="992" y="567" text-anchor="middle" class="sans" font-size="11" fill="#334155">抹除本机路径 · 剥除重复 ref 签名 URL</text>
+        <text x="992" y="585" text-anchor="middle" class="sans" font-size="10.4" fill="#be123c">失败按分类追加短原因 · 绝不泄露路径/密钥</text>
+      </g>
+
+      <!-- ==================== EXTERNAL NODES (RIGHT) ==================== -->
+
+      <!-- Core Native Video Pipeline -->
+      <g filter="url(#card-shadow)">
+        <rect x="1190" y="55" width="178" height="92" rx="12" fill="#f1f5f9" stroke="#64748b" stroke-width="1.6" />
+        <text x="1279" y="85" text-anchor="middle" class="sans" font-size="13.2" font-weight="700" fill="#0f172a">核心原生视频通路</text>
+        <text x="1279" y="106" text-anchor="middle" class="mono" font-size="10.2" fill="#475569">req.video_urls</text>
+        <text x="1279" y="125" text-anchor="middle" class="sans" font-size="10.6" fill="#0891b2">由 AstrBot 核心直接发送</text>
+      </g>
+
+      <!-- Gemini Native Provider -->
+      <g filter="url(#card-shadow)">
+        <rect x="1190" y="203" width="178" height="94" rx="12" fill="#f1f5f9" stroke="#64748b" stroke-width="1.6" />
+        <text x="1279" y="233" text-anchor="middle" class="sans" font-size="13.2" font-weight="700" fill="#0f172a">Gemini 多模态主模</text>
+        <text x="1279" y="254" text-anchor="middle" class="mono" font-size="10.2" fill="#475569">process_audio_url</text>
+        <text x="1279" y="273" text-anchor="middle" class="sans" font-size="10.6" fill="#059669">按 MIME 构造原生视频 Part</text>
+      </g>
+
+      <!-- OpenAI Compatible Vision Endpoint -->
+      <g filter="url(#card-shadow)">
+        <rect x="1190" y="355" width="178" height="98" rx="12" fill="#f1f5f9" stroke="#64748b" stroke-width="1.6" />
+        <text x="1279" y="385" text-anchor="middle" class="sans" font-size="13.2" font-weight="700" fill="#0f172a">视觉模型 API</text>
+        <text x="1279" y="406" text-anchor="middle" class="mono" font-size="10.2" fill="#475569">/chat/completions</text>
+        <text x="1279" y="425" text-anchor="middle" class="mono" font-size="10.2" fill="#475569">/responses</text>
+        <text x="1279" y="442" text-anchor="middle" class="sans" font-size="10.2" fill="#64748b">httpx 异步直连</text>
+      </g>
+
+      <!-- Main Chat LLM -->
+      <g filter="url(#card-shadow)">
+        <rect x="1190" y="502" width="178" height="92" rx="12" fill="#f1f5f9" stroke="#64748b" stroke-width="1.6" />
+        <text x="1279" y="532" text-anchor="middle" class="sans" font-size="13.4" font-weight="700" fill="#0f172a">主对话模型 (LLM)</text>
+        <text x="1279" y="553" text-anchor="middle" class="sans" font-size="10.8" fill="#475569">任意主模接收文字理解</text>
+        <text x="1279" y="572" text-anchor="middle" class="sans" font-size="10.4" fill="#64748b">临时上下文 · 零历史膨胀</text>
+      </g>
+
+      <!-- ==================== EDGE LABEL PILLS (drawn on top) ==================== -->
+      <!-- Input -> main -->
+      <rect x="195" y="77" width="44" height="17" rx="4" fill="#ffffff" />
+      <text x="217" y="89" text-anchor="middle" class="sans" font-size="10" font-weight="600" fill="#0891b2">视频事件</text>
+
+      <!-- main -> hook -->
+      <rect x="331" y="166" width="54" height="18" rx="4" fill="#ffffff" />
+      <text x="358" y="179" text-anchor="middle" class="sans" font-size="10" font-weight="600" fill="#059669">钩子编排</text>
+
+      <!-- hook <-> media -->
+      <rect x="326" y="317" width="64" height="18" rx="4" fill="#ffffff" />
+      <text x="358" y="330" text-anchor="middle" class="sans" font-size="10" font-weight="600" fill="#e11d48">ref/转码</text>
+
+      <!-- Left media <-> core/media -->
+      <rect x="195" y="379" width="46" height="17" rx="4" fill="#ffffff" />
+      <text x="218" y="391" text-anchor="middle" class="sans" font-size="9.8" font-weight="600" fill="#e11d48">SSRF/压制</text>
+
+      <!-- Companion <-> status -->
+      <rect x="195" y="527" width="46" height="17" rx="4" fill="#ffffff" />
+      <text x="218" y="539" text-anchor="middle" class="sans" font-size="9.8" font-weight="600" fill="#b45309">状态探测</text>
+
+      <!-- main -> diagnostics -->
+      <rect x="480" y="81" width="56" height="17" rx="4" fill="#ffffff" />
+      <text x="508" y="93" text-anchor="middle" class="sans" font-size="10" font-weight="600" fill="#0891b2">诊断渲染</text>
+
+      <!-- hook -> decide -->
+      <rect x="480" y="229" width="56" height="17" rx="4" fill="#ffffff" />
+      <text x="508" y="241" text-anchor="middle" class="sans" font-size="10" font-weight="600" fill="#059669">解析判决</text>
+
+      <!-- decide -> diagnostics UP -->
+      <rect x="635" y="166" width="66" height="18" rx="4" fill="#ffffff" />
+      <text x="668" y="179" text-anchor="middle" class="sans" font-size="10" font-weight="600" fill="#0891b2">共用结论</text>
+
+      <!-- decide -> injector DOWN -->
+      <rect x="632" y="313" width="72" height="18" rx="4" fill="#ffffff" />
+      <text x="668" y="326" text-anchor="middle" class="sans" font-size="10" font-weight="600" fill="#059669">MediaPlan</text>
+
+      <!-- media -> injector -->
+      <rect x="480" y="383" width="56" height="17" rx="4" fill="#ffffff" />
+      <text x="508" y="395" text-anchor="middle" class="sans" font-size="9.8" font-weight="600" fill="#e11d48">魔数/压缩</text>
+
+      <!-- decide -> YIELD -->
+      <rect x="793" y="150" width="50" height="18" rx="4" fill="#ffffff" />
+      <text x="818" y="163" text-anchor="middle" class="sans" font-size="9.8" font-weight="600" fill="#0891b2">原生让位</text>
+
+      <!-- injector -> GEMINI -->
+      <rect x="793" y="298" width="50" height="18" rx="4" fill="#ffffff" />
+      <text x="818" y="311" text-anchor="middle" class="sans" font-size="9.8" font-weight="600" fill="#059669">原生直传</text>
+
+      <!-- injector -> OPENAI -->
+      <rect x="793" y="383" width="50" height="17" rx="4" fill="#ffffff" />
+      <text x="818" y="395" text-anchor="middle" class="sans" font-size="9.8" font-weight="600" fill="#b45309">视觉理解</text>
+
+      <!-- vision_cache <-> OPENAI -->
+      <rect x="793" y="484" width="50" height="18" rx="4" fill="#ffffff" />
+      <text x="818" y="497" text-anchor="middle" class="sans" font-size="9.8" font-weight="600" fill="#7c3aed">缓存复用</text>
+
+      <!-- OPENAI -> SAFETY -->
+      <rect x="944" y="469" width="96" height="18" rx="4" fill="#ffffff" />
+      <text x="992" y="482" text-anchor="middle" class="sans" font-size="10" font-weight="600" fill="#e11d48">封装临时文本块</text>
+
+      <!-- ==================== LEGEND STRIP ==================== -->
+      <g transform="translate(30, 650)">
+        <text x="0" y="17" class="sans" font-size="12" font-weight="700" fill="#334155">图例 Legend</text>
+
+        <rect x="86" y="6" width="16" height="13" rx="3.5" fill="#ecfeff" stroke="#0891b2" stroke-width="1.4" />
+        <text x="108" y="17" class="sans" font-size="11.5" fill="#475569">入口 / 诊断 / 让位 (Entry)</text>
+
+        <rect x="262" y="6" width="16" height="13" rx="3.5" fill="#ecfdf5" stroke="#059669" stroke-width="1.4" />
+        <text x="284" y="17" class="sans" font-size="11.5" fill="#475569">编排 / 判决 / 原生通道 (Core)</text>
+
+        <rect x="466" y="6" width="16" height="13" rx="3.5" fill="#fff1f2" stroke="#e11d48" stroke-width="1.4" />
+        <text x="488" y="17" class="sans" font-size="11.5" fill="#475569">SSRF / 魔数 / 临时块安全 (Guard)</text>
+
+        <rect x="692" y="6" width="16" height="13" rx="3.5" fill="#f5f3ff" stroke="#7c3aed" stroke-width="1.4" />
+        <text x="714" y="17" class="sans" font-size="11.5" fill="#475569">视觉缓存 (Cache)</text>
+
+        <rect x="832" y="6" width="16" height="13" rx="3.5" fill="#fffbeb" stroke="#d97706" stroke-width="1.4" />
+        <text x="854" y="17" class="sans" font-size="11.5" fill="#475569">OpenAI 视觉 / 状态桥接</text>
+
+        <rect x="1008" y="6" width="16" height="13" rx="3.5" fill="#f1f5f9" stroke="#64748b" stroke-width="1.4" />
+        <text x="1030" y="17" class="sans" font-size="11.5" fill="#475569">外部角色 / 平台服务 (External)</text>
+      </g>
+    </svg>
+  </div>
+
+  <div class="summary-grid">
+    <div class="summary-card">
+      <div class="summary-title">
+        <span class="summary-dot" style="background:#059669"></span>
+        <span>双模式理解与自动让位</span>
+      </div>
+      <ul class="summary-list">
+        <li>默认 <code>openai_compat</code> 经 <code>image_url</code> / <code>input_image</code> 传输视频 data URI，以文字结果注入任意主模型；凭据未配齐自动降级 <code>gemini_native</code> 原生注入</li>
+        <li>核心原生传递 <code>req.video_urls</code> 且当前模型声明 <code>video</code> 模态时自动让位，仅改写占位符隐藏路径，零重复转码与双份发送</li>
+        <li>解析 <code>Video</code>、视频扩展名 <code>File</code>（排除 <code>.ts</code> 源码）与引用 <code>ref</code> 形态，并优先跟随单轮 <code>selected_provider</code> 选模</li>
+        <li>全部注入块调用 <code>mark_as_temp()</code> 标记非持久化，防止多兆 base64 污染对话历史并在后续轮次重发</li>
+      </ul>
+    </div>
+
+    <div class="summary-card">
+      <div class="summary-title">
+        <span class="summary-dot" style="background:#e11d48"></span>
+        <span>并发限流、魔数嗅探与 SSRF 防护</span>
+      </div>
+      <ul class="summary-list">
+        <li><code>AsyncSingleFlight</code> 预占槽合并同内容同参数并发；<code>SlotLimiter</code> 用 <code>asyncio.Queue</code> 令牌与专属线程池，避免饿死核心默认池且取消不吞槽</li>
+        <li><code>core/media.py</code> 通过容器魔数嗅探（EBML / ISO BMFF / AVI / FLV 等）纠正伪装 <code>.mp4</code> 扩展名的真实 MIME，压缩采用 <code>-fs</code> 硬上限与内容哈希缓存</li>
+        <li>引用 <code>ref</code> 下载前置配额过滤并实施 SSRF 拦截（禁 <code>file://</code> / 私网 / 回环 / 元数据 IP + 逐跳 DNS 校验），独占临时目录于请求结束即删</li>
+        <li>纯内存 <code>VisionCache</code>（TTL + LRU + 并发合并）键覆盖源与参数、MIME、prompt、端点、模型及 API Key 指纹，<code>/videotest</code> 强制绕过以测真链路</li>
+      </ul>
+    </div>
+
+    <div class="summary-card">
+      <div class="summary-title">
+        <span class="summary-dot" style="background:#d97706"></span>
+        <span>解耦分层、生态互操作与市场合规</span>
+      </div>
+      <ul class="summary-list">
+        <li><code>core/decide.py</code> 作为体积/时长闸门与失败分类唯一真相源，钩子与 <code>/videotest</code> 诊断共享同一判决与文案，杜绝诊断与执行漂移</li>
+        <li><code>hooks/status.py</code> 以同步鸭子类型暴露 <code>companion_v2_status()</code> 四标量只读状态，严守零配置、零密钥与零路径越界</li>
+        <li>兼容陪伴插件生态（低优先级 <code>-300000</code>、原地 <code>append</code>、规避出站复核字段正则、剥除重复 <code>ref</code> 签名 URL）</li>
+        <li><code>core/</code> 除 <code>injector.py</code> 取 <code>astrbot.api.logger</code> 外零框架依赖；全仓零内置 <code>logging</code>，由 AST 静态合规单测持续守卫</li>
+      </ul>
+    </div>
+  </div>
+</body>
+</html>

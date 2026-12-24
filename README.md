@@ -15,6 +15,14 @@
 
 ---
 
+## 系统架构
+
+![基米看得见视频 系统架构图](docs/architecture.png)
+
+> 架构源文件见 [`docs/architecture.html`](docs/architecture.html)。
+
+---
+
 ## 特性
 
 - **双模式**：`openai_compat` 自定义 OpenAI 兼容视觉服务商（base_url/key/model 全可配），`gemini_native` 原生注入 Gemini，随时切换
@@ -814,6 +822,7 @@ astrbot_plugin_video_vision/
 ├── main.py                 插件入口：注册钩子与 /videotest
 ├── _conf_schema.json       WebUI 配置 schema
 ├── metadata.yaml
+├── docs/                   系统架构图（architecture.png / architecture.html）
 ├── .github/workflows/ci.yml  lint（ruff 0.15.22）+ pytest 2 平台 × 4 版本
 ├── tests/                  pytest 套件（stubs/ 里是 astrbot 的最小桩）
 ├── core/                   与 AstrBot 解耦的纯逻辑（便于日后上移核心）
