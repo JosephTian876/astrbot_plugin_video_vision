@@ -33,8 +33,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from astrbot.api import logger as _log
-
 from .config import VideoConfig
 from .decide import REJECT_CODES, REJECT_REASON_PREFIX, MediaPlan, classify
 from .limits import SingleFlight
@@ -52,6 +50,28 @@ from .media import (
     suffix_of,
 )
 from .placeholder import VideoPlaceholder
+
+
+class _NullLogger:
+    __slots__ = ()
+
+    def debug(self, msg: object, *args: Any, **kwargs: Any) -> None:
+        return None
+
+    def info(self, msg: object, *args: Any, **kwargs: Any) -> None:
+        return None
+
+    def warning(self, msg: object, *args: Any, **kwargs: Any) -> None:
+        return None
+
+    def error(self, msg: object, *args: Any, **kwargs: Any) -> None:
+        return None
+
+
+try:
+    from astrbot.api import logger as _log
+except Exception:  # pragma: no cover - standalone fallback outside AstrBot
+    _log = _NullLogger()
 
 #: 进程级 singleflight：同一份内容 + 同一组压缩参数**只转码一次**。
 #:

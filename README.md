@@ -1,6 +1,6 @@
 # 基米看得见视频 · astrbot_plugin_video_vision
 
-> 当前版本 **0.4.1**（版本号的唯一来源是 `metadata.yaml`；`main.py` 不再持有副本）。
+> 当前版本 **0.5.0**（版本号的唯一来源是 `metadata.yaml`；`main.py` 不再持有副本）。
 
 让模型真正**看见视频**，而不是抽取关键帧。支持两种模式：
 
@@ -96,12 +96,14 @@ Responses API（`/responses`）同样实测支持：视频用 `input_image` + da
 | 键 | 默认 | 说明 |
 |---|---|---|
 | `enable` | `true` | 总开关 |
-| `provider_mode` | `openai_compat` | `openai_compat`（默认）/ `gemini_native`。视觉服务三项没配齐时**自动降级为 `gemini_native`**，因此老配置直接升级不会失效 |
+| `provider_mode` | `openai_compat` | `openai_compat`（默认）/ `gemini_native`。未选 `vision_provider_id` 且视觉服务三项没配齐时**自动降级为 `gemini_native`**，因此老配置直接升级不会失效 |
+| `vision_provider_id` | `""` | 一键复用 AstrBot 已配置模型提供商（`_special: select_provider`），免手工复制地址与 API Key；留空则使用下方手工配置 |
 | `openai_base_url` | `""` | 视觉服务**完整接口地址**，写全到 `/chat/completions` 或 `/responses`（按结尾自动选协议）；保留已有查询参数，只填域名或 `/v1` 自动补全 `/v1/chat/completions` |
 | `openai_api_key` | `""` | 视觉服务密钥（校验非 URL 格式）。面板里是**密码框**（schema `secret: true`），日志与异常摘要自动脱敏 |
-| `openai_model` | `gemini-3.8-flash-high` | 视觉模型，须支持视频 |
-| `openai_timeout_sec` | `180` | 视觉服务超时（上传约 7-9s/MB）。既是单阶段超时，也是单个视频的整体硬上限 |
+| `openai_model` | `gemini-2.5-flash` | 视觉模型，须支持视频（已选 `vision_provider_id` 时优先继承所选提供商模型名） |
+| `openai_timeout_sec` | `180` | 视觉服务超时（上传约 7-9s/MB）。既是单阶段超时，也是单个视频（含全部重试）的整体硬上限 |
 | `openai_max_tokens` | `2048` | 视觉回答 token 上限 |
+| `openai_retry_times` | `2` | 429/5xx 与瞬时连接抖动的有界指数退避重试次数（0–5，不重试 400/401/403/SSL） |
 | `vision_with_question` | `true` | 把用户随视频附带的文字一起发给视觉模型 |
 | `vision_describe_prompt` | 见 schema | 无附带文字时的通用描述提示词（长文本，面板里是多行文本框） |
 | `vision_qa_prompt` | 见 schema | 带问题提示词模板，`{question}` 会被替换（长文本，面板里是多行文本框） |
@@ -836,8 +838,9 @@ astrbot_plugin_video_vision/
 │   ├── vision_cache.py     视觉结果缓存（TTL + LRU，纯内存，零 AstrBot）
 │   └── placeholder.py      占位文本解析
 └── hooks/
-    ├── llm_request.py      on_llm_request 注入逻辑
-    └── status.py           给「陪伴」宿主的只读状态接口（companion_v2_status）
+    ├── llm_request.py      on_llm_request 注入逻辑与 vision_provider_id 提供商解析
+    ├── cep_bridge.py       CEP v2 `understanding.video` 通用能力面板桥接（零框架依赖）
+    └── status.py           给「陪伴」宿主的 v1 只读状态接口（companion_v2_status）
 ```
 
 `core/` 下除 `injector.py` 从 `astrbot.api` 取 `logger` 之外**不依赖** AstrBot 的

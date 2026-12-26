@@ -52,7 +52,12 @@ from typing import Any
 from astrbot.api import logger
 
 from ..core import decide, openai_vision, vision_cache
-from ..core.config import VideoConfig
+from ..core.config import (
+    DEFAULT_OPENAI_MODEL,
+    VideoConfig,
+    is_valid_openai_api_key,
+    is_valid_openai_base_url,
+)
 from ..core.injector import (
     PrepareOutcome,
     VideoInjection,
@@ -1106,6 +1111,197 @@ def vision_cache_key(
     )
 
 
+def _extract_provider_api_key(pconf: dict[str, Any], provider: Any | None) -> str:
+    if provider is not None:
+        getter = getattr(provider, "get_current_key", None)
+        if callable(getter):
+            try:
+                key = str(getter() or "").strip()
+                if key:
+                    return key
+            except Exception:  # noqa: BLE001
+                pass
+        chosen = getattr(provider, "chosen_api_key", None)
+        if isinstance(chosen, str) and chosen.strip():
+            return chosen.strip()
+    raw_key = pconf.get("api_key") or pconf.get("key")
+    if isinstance(raw_key, list):
+        for entry in raw_key:
+            if isinstance(entry, str) and entry.strip():
+                return entry.strip()
+    elif isinstance(raw_key, str) and raw_key.strip():
+        return raw_key.strip()
+    return ""
+
+
+def _extract_provider_base_url(pconf: dict[str, Any], provider: Any | None) -> str:
+    if provider is not None:
+        direct = getattr(provider, "api_base", None)
+        if direct:
+            return str(direct).strip()
+    cfg_base = pconf.get("api_base")
+    if cfg_base:
+        return str(cfg_base).strip()
+    if provider is not None:
+        client = getattr(provider, "client", None)
+        base_url = getattr(client, "base_url", None)
+        if base_url:
+            return str(base_url).strip()
+    return ""
+
+
+def _extract_provider_custom_headers(
+    pconf: dict[str, Any], provider: Any | None
+) -> dict[str, str]:
+    merged: dict[str, str] = {}
+    for candidate in (
+        pconf.get("custom_headers"),
+        getattr(provider, "custom_headers", None) if provider is not None else None,
+        getattr(provider, "request_headers", None) if provider is not None else None,
+    ):
+        if not isinstance(candidate, dict):
+            continue
+        for raw_k, raw_v in candidate.items():
+            key = str(raw_k or "").strip()
+            val = str(raw_v or "").strip()
+            if key and val:
+                merged[key] = val
+    return merged
+
+
+async def resolve_vision_provider_config(
+    plugin: Any, config: VideoConfig
+) -> tuple[VideoConfig, dict[str, str], str]:
+    """根据 ``vision_provider_id`` 解析 AstrBot 已配置提供商，补齐地址/密钥/模型/请求头/代理。
+
+    未设置 ``vision_provider_id`` 时零开销原样返回 ``(config, {}, "")``；
+    设置了但找不到对应提供商时清空该字段以便回退手工配置或平滑降级 ``gemini_native``。
+    """
+    pid = str(getattr(config, "vision_provider_id", "") or "").strip()
+    if not pid:
+        return config, {}, ""
+
+    context = getattr(plugin, "context", None)
+    provider: Any | None = None
+    if context is not None:
+        by_id = getattr(context, "get_provider_by_id", None)
+        if callable(by_id):
+            try:
+                res = by_id(pid)
+                provider = await res if inspect.isawaitable(res) else res
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("[VideoVision] 按 vision_provider_id=%s 查询失败: %s", pid, exc)
+                provider = None
+
+        pm = getattr(context, "provider_manager", None)
+        if provider is None and pm is not None:
+            inst_map = getattr(pm, "inst_map", None)
+            if isinstance(inst_map, dict) and pid in inst_map:
+                provider = inst_map[pid]
+            else:
+                pm_getter = getattr(pm, "get_provider_by_id", None)
+                if callable(pm_getter):
+                    try:
+                        res = pm_getter(pid)
+                        provider = await res if inspect.isawaitable(res) else res
+                    except Exception:  # noqa: BLE001
+                        provider = None
+
+        pconf: dict[str, Any] = {}
+        if pm is not None:
+            cfg_getter = getattr(pm, "get_provider_config_by_id", None)
+            if callable(cfg_getter):
+                try:
+                    conf = cfg_getter(pid, merged=True)
+                    if isinstance(conf, dict):
+                        pconf.update(conf)
+                except TypeError:
+                    try:
+                        conf = cfg_getter(pid)
+                        if isinstance(conf, dict):
+                            pconf.update(conf)
+                    except Exception:  # noqa: BLE001
+                        pass
+                except Exception:  # noqa: BLE001
+                    pass
+        raw_pconf = getattr(provider, "provider_config", None) if provider is not None else None
+        if isinstance(raw_pconf, dict):
+            pconf.update(raw_pconf)
+    else:
+        pconf = {}
+
+    if provider is None and not pconf:
+        logger.warning(
+            "[VideoVision] 未找到已选视觉提供商 vision_provider_id=%s，将回退手工配置或 gemini_native",
+            pid,
+        )
+        return replace(config, vision_provider_id=""), {}, ""
+
+    prov_base = _extract_provider_base_url(pconf, provider).rstrip("/")
+    prov_key = _extract_provider_api_key(pconf, provider)
+    prov_model = ""
+    if provider is not None and callable(getattr(provider, "get_model", None)):
+        try:
+            prov_model = str(provider.get_model() or "").strip()
+        except Exception:  # noqa: BLE001
+            prov_model = ""
+    if not prov_model:
+        prov_model = str(pconf.get("model") or "").strip()
+
+    raw_cfg = getattr(plugin, "raw_config", None)
+    raw_model_explicit = bool(
+        isinstance(raw_cfg, dict)
+        and str(raw_cfg.get("openai_model") or "").strip()
+        and str(raw_cfg.get("openai_model") or "").strip() != DEFAULT_OPENAI_MODEL
+    )
+
+    resolved_base = config.openai_base_url or prov_base
+    resolved_key = config.openai_api_key or prov_key
+    if prov_model and not raw_model_explicit:
+        resolved_model = prov_model
+    else:
+        resolved_model = config.openai_model or prov_model or DEFAULT_OPENAI_MODEL
+
+    extra_headers = _extract_provider_custom_headers(pconf, provider)
+    proxy = str(pconf.get("proxy") or "").strip()
+
+    if not (
+        is_valid_openai_base_url(resolved_base)
+        and is_valid_openai_api_key(resolved_key)
+        and str(resolved_model or "").strip()
+    ):
+        logger.warning(
+            "[VideoVision] 所选视觉提供商 vision_provider_id=%s 缺少有效地址/密钥/模型，将回退降级",
+            pid,
+        )
+        return replace(config, vision_provider_id=""), {}, ""
+
+    return (
+        replace(
+            config,
+            openai_base_url=resolved_base,
+            openai_api_key=resolved_key,
+            openai_model=resolved_model,
+        ),
+        extra_headers,
+        proxy,
+    )
+
+
+def _filter_call_kwargs(func: Any, kwargs: dict[str, Any]) -> dict[str, Any]:
+    if not kwargs:
+        return {}
+    if func is openai_vision.analyze_videos:
+        return kwargs
+    try:
+        params = inspect.signature(func).parameters
+    except (TypeError, ValueError):
+        return {}
+    if any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
+        return kwargs
+    return {k: v for k, v in kwargs.items() if k in params}
+
+
 async def _analyze_prepared_videos(
     prepared: list[PreparedVideo],
     question: str,
@@ -1113,6 +1309,9 @@ async def _analyze_prepared_videos(
     config: VideoConfig,
     logger: Any,
     cache: Any | None,
+    http_pool: Any | None = None,
+    extra_headers: dict[str, str] | None = None,
+    proxy: str = "",
 ) -> list[VisionResult]:
     """查缓存 -> 未命中的并发调用视觉服务 -> 成功的写回缓存。
 
@@ -1126,12 +1325,21 @@ async def _analyze_prepared_videos(
     失败/空结果**绝不写缓存**：否则一次网络抖动会被固定成 TTL 内的持续故障，
     而失败信息对模型也没有价值。
     """
+    extra_kwargs: dict[str, Any] = {}
+    if http_pool is not None:
+        extra_kwargs["http_pool"] = http_pool
+    if extra_headers:
+        extra_kwargs["extra_headers"] = extra_headers
+    if proxy:
+        extra_kwargs["proxy"] = proxy
+
     if cache is None:
         return await analyze_videos(
             [(item.name, item.injection.data_uri) for item in prepared],
             question,
             config=config,
             logger=logger,
+            **_filter_call_kwargs(analyze_videos, extra_kwargs),
         )
 
     prompt = build_vision_prompt(config, question, logger=logger)
@@ -1166,6 +1374,7 @@ async def _analyze_prepared_videos(
                 config=config,
                 logger=logger,
                 cache=cache,
+                extra_kwargs=extra_kwargs,
             )
         )
 
@@ -1216,6 +1425,7 @@ async def _analyze_pending(
     config: VideoConfig,
     logger: Any,
     cache: Any,
+    extra_kwargs: dict[str, Any] | None = None,
 ) -> dict[int, VisionResult]:
     """未命中的视频：同 key 的**并发**投递只发一次 HTTP（P2-3）。
 
@@ -1227,6 +1437,7 @@ async def _analyze_pending(
     的结果，不会因为 N 个等待者各写一次而把 ``stores`` 计数放大 N 倍。
     """
     flights = getattr(cache, "flights", None)
+    call_kwargs = dict(extra_kwargs or {})
 
     async def analyze_one(position: int) -> VisionResult:
         item = prepared[position]
@@ -1238,6 +1449,7 @@ async def _analyze_pending(
                 question,
                 config=config,
                 logger=logger,
+                **_filter_call_kwargs(analyze_videos, call_kwargs),
             )
             result = (
                 batch[0]
@@ -1408,6 +1620,13 @@ async def _handle(plugin: Any, event: Any, req: Any) -> None:
             # 之后又把 video_urls 清空了，我们天然还有机会重新判定并补注入。
             return
 
+    vision_extra_headers: dict[str, str] = {}
+    vision_proxy = ""
+    if config.provider_mode == "openai_compat" and config.vision_provider_id:
+        config, vision_extra_headers, vision_proxy = (
+            await resolve_vision_provider_config(plugin, config)
+        )
+
     mode = _effective_mode(config)
     provider_type = "(openai_compat)"
 
@@ -1528,9 +1747,9 @@ async def _handle(plugin: Any, event: Any, req: Any) -> None:
     finally:
         # ``build_video_blocks`` 返回 = 所有视频的 data URI 都已编码进内存
         # （``core/injector.py`` 的 finally 注释原文），此后不再需要这些临时文件。
-        # 放在 finally 里：上面任何一步异常 / 提前返回都不会泄漏目录。
+        # 放在 finally 里：上面任何一步异常 / 提前返回都不会泄漏目录，并切到线程池避免阻塞事件循环。
         if ref_dir:
-            shutil.rmtree(ref_dir, ignore_errors=True)
+            await asyncio.to_thread(shutil.rmtree, ref_dir, True)
 
     # 引用视频的失败原因与普通视频的失败原因同口径（都是 _short_reason 短语），
     # 合并后走同一条「按 reason 去重」的注入路径。
@@ -1563,6 +1782,9 @@ async def _handle(plugin: Any, event: Any, req: Any) -> None:
             logger=logger,
             # 插件实例上的缓存（``vision_cache_enabled=false`` 时为 None -> 不查不写）
             cache=getattr(plugin, "vision_cache", None),
+            http_pool=getattr(plugin, "http_pool", None),
+            extra_headers=vision_extra_headers,
+            proxy=vision_proxy,
         )
         for item, result in zip(prepared, results):
             if result.ok:

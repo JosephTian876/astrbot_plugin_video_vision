@@ -13,7 +13,7 @@ from dataclasses import dataclass, field, fields, replace
 from typing import Any
 
 #: ``openai_model`` 的默认值（空字符串与纯空白输入统一回落到这里）
-DEFAULT_OPENAI_MODEL = "gemini-3.8-flash-high"
+DEFAULT_OPENAI_MODEL = "gemini-2.5-flash"
 
 
 def is_valid_openai_base_url(value: Any) -> bool:
@@ -56,6 +56,7 @@ MAX_VIDEO_COUNT_CEILING = 10
 MAX_COMPRESS_SECONDS_CEILING = 600.0
 OPENAI_TIMEOUT_SEC_CEILING = 3600.0
 OPENAI_MAX_TOKENS_CEILING = 100000
+OPENAI_RETRY_TIMES_CEILING = 5
 
 #: 0.3.0：ffmpeg 并发限流。默认 2 的依据是**本机 2 核实测**（钉 2 个逻辑核 +
 #: 6 线程默认执行器 + 8 个内容各不相同的 720p/18s 源，每组 3 次取中位）：
@@ -269,6 +270,7 @@ _NUMERIC_BOUNDS: dict[str, tuple[float, float]] = {
     "max_compress_seconds": (1.0, MAX_COMPRESS_SECONDS_CEILING),
     "openai_timeout_sec": (10.0, OPENAI_TIMEOUT_SEC_CEILING),
     "openai_max_tokens": (64, OPENAI_MAX_TOKENS_CEILING),
+    "openai_retry_times": (0, OPENAI_RETRY_TIMES_CEILING),
     # ---- 0.3.0 ----
     #: 0 = 关闭限流（逐字节回到 0.2.1）
     "ffmpeg_max_concurrency": (0, FFMPEG_CONCURRENCY_CEILING),
@@ -555,11 +557,13 @@ class VideoConfig:
 
     # -------- 视觉服务商（provider_mode=openai_compat 时生效）--------
     provider_mode: str = "openai_compat"
+    vision_provider_id: str = ""
     openai_base_url: str = ""
     openai_api_key: str = ""
     openai_model: str = DEFAULT_OPENAI_MODEL
     openai_timeout_sec: float = 180.0
     openai_max_tokens: int = 2048
+    openai_retry_times: int = 2
     vision_with_question: bool = True
     vision_describe_prompt: str = DEFAULT_DESCRIBE_PROMPT
     vision_qa_prompt: str = DEFAULT_QA_PROMPT
@@ -567,7 +571,9 @@ class VideoConfig:
 
     @property
     def openai_service_ready(self) -> bool:
-        """OpenAI 兼容视觉服务三要素是否齐全且格式合法。"""
+        """OpenAI 兼容视觉服务三要素（或已选 AstrBot 提供商）是否就绪。"""
+        if str(self.vision_provider_id or "").strip():
+            return True
         return bool(
             is_valid_openai_base_url(self.openai_base_url)
             and is_valid_openai_api_key(self.openai_api_key)
@@ -711,6 +717,7 @@ class VideoConfig:
             provider_mode=_as_choice(
                 data.get("provider_mode"), "openai_compat", VALID_PROVIDER_MODES
             ),
+            vision_provider_id=str(data.get("vision_provider_id") or "").strip(),
             openai_base_url=str(data.get("openai_base_url") or "")
             .strip()
             .rstrip("/"),
@@ -729,6 +736,12 @@ class VideoConfig:
                 2048,
                 minimum=64,
                 maximum=OPENAI_MAX_TOKENS_CEILING,
+            ),
+            openai_retry_times=_as_int(
+                data.get("openai_retry_times"),
+                2,
+                minimum=0,
+                maximum=OPENAI_RETRY_TIMES_CEILING,
             ),
             vision_with_question=_as_bool(
                 data.get("vision_with_question"), True

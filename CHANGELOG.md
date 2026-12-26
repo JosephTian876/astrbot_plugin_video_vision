@@ -1,5 +1,25 @@
 # 更新日志
 
+## 0.5.0
+
+陪伴生态 CEP v2 全面升级、一键复用 AstrBot 提供商、共享连接池与插件市场合规加固。
+
+### 陪伴生态与工程增强（Tier B）
+- **移除私人中转默认模型名 + 一键复用 AstrBot 提供商（`vision_provider_id`）**：
+  - 将 `DEFAULT_OPENAI_MODEL` 与 `_conf_schema.json` 默认值改为公开标准视觉模型 **`gemini-2.5-flash`**；
+  - 新增 `vision_provider_id`（`_special: "select_provider"`），支持从 AstrBot 已配置提供商中一键下拉复用接口地址、API Key、模型名、自定义请求头与代理，零手工复制密钥；未配置或未命中时平滑回退手工三要素或 `gemini_native`。
+- **共享 `httpx.AsyncClient` 连接池 + 有界 429/5xx 指数退避重试**：
+  - 新增 `VisionHttpPool`（按事件循环、SSL 与代理复用 Keep-Alive 连接，插件 `terminate()` 自动关闭）；
+  - 新增 `openai_retry_times`（默认 `2`，范围 `0–5`），仅对 HTTP `429` / `5xx` 与瞬时连接抖动执行有界指数退避重试，总耗时严格受 `openai_timeout_sec` 硬上限约束，绝不重试 `400/401/403` 或 SSL 证书错误。
+- **升级 CEP v2 `understanding.video` 能力面板（`hooks/cep_bridge.py`）**：
+  - 零框架依赖鸭子类型接入「我会永远陪着你」陪伴小屋 `understanding.video` 槽位，提供实时运行状态 KPI、压缩/视觉缓存指标、8 项安全开关热更新与 `clear_cache` 一键清空内存+磁盘缓存动作；
+  - 100% 向下保留 v1 `extension_api.companion_v2_status()` 四字段只读接口，独立运行与官方 AstrBot 零侵入兼容，且与 `private_companion` 共存零重复双调用。
+
+### 插件市场合规与异步安全（Tier A）
+- **官方数据目录规范化**：`_resolve_cache_root()` 切换为 `StarTools.get_data_dir("astrbot_plugin_video_vision")`（脱离 AstrBot 时平滑回落 `VIDEO_VISION_DATA_DIR` 或 `~/.video_vision/cache`），移除手拼 `plugin_data`。
+- **消除 `async def` 同步磁盘阻塞**：将 `hooks/llm_request.py` 清理临时引用视频目录的 `shutil.rmtree` 以及 `main.py` 诊断/文件查找中的 `os.path.exists`、`os.path.isfile`、`file_size_mb`、`sniff_video_mime` 统一卸载至 `asyncio.to_thread`。
+- **全仓 AST 静态合规门禁 + 发版瘦身**：将零 `logging` / 零 `__del__` / 零生产 `print()` / 零手拼 `plugin_data` 守卫扩展至包含 `tests/` 在内的全仓 `.py` 文件；新增 `.gitattributes` 排除 `docs/architecture.*`、`tests/` 与 `.github/`；`core/injector.py` 增加离线无依赖日志垫片。
+
 ## 0.4.1
 
 围绕真机高频边界集中加固，涵盖纯附件提问识别、视觉服务端点与响应容错、单轮切模兼容性、引用视频 SSRF 防护与配额收敛、预占槽 singleflight 去重，以及 `.ts` 误识别与幂等标记修复：

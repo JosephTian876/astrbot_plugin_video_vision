@@ -122,7 +122,7 @@ def _reset_state():
 # ------------------------------------------------------------------ 小工具
 
 
-def _config(base_url: str) -> VideoConfig:
+def _config(base_url: str, **overrides) -> VideoConfig:
     return VideoConfig(
         provider_mode="openai_compat",
         openai_base_url=base_url,
@@ -130,6 +130,7 @@ def _config(base_url: str) -> VideoConfig:
         openai_model="vision-model",
         openai_max_tokens=512,
         openai_timeout_sec=10.0,
+        **overrides,
     )
 
 
@@ -181,7 +182,7 @@ async def _await_gate() -> None:
 def test_four_concurrent_identical_deliveries_send_exactly_one_http(endpoint):
     """4 个并发相同投递：恰好 1 次 POST，4 份结果相同，只有 leader 写缓存。"""
     cache = VisionCache(ttl_sec=600.0, max_entries=8)
-    config = _config(endpoint)
+    config = _config(endpoint, openai_retry_times=0)
     prepared = _prepared()
 
     async def scenario() -> list[list[VisionResult]]:
@@ -218,7 +219,7 @@ def test_duplicate_videos_in_one_message_share_one_request_and_keep_their_names(
 ):
     """同一条消息里两份**字节相同**的视频：1 次 HTTP，但各自保留自己的文件名。"""
     cache = VisionCache(ttl_sec=600.0, max_entries=8)
-    config = _config(endpoint)
+    config = _config(endpoint, openai_retry_times=0)
     prepared = [
         hooks.PreparedVideo(0, "a.mp4", _injection()),
         hooks.PreparedVideo(1, "b.mp4", _injection()),
@@ -242,7 +243,7 @@ def test_concurrent_failures_are_shared_but_never_cached(endpoint):
     """4 并发同 key 遇到 503：只发 1 次 POST、都拿到失败、缓存保持空；下次重试。"""
     STATE.status = 503
     cache = VisionCache(ttl_sec=600.0, max_entries=8)
-    config = _config(endpoint)
+    config = _config(endpoint, openai_retry_times=0)
     prepared = _prepared()
 
     async def scenario() -> list[list[VisionResult]]:
@@ -319,7 +320,7 @@ def test_flight_exceptions_propagate_to_every_waiter_and_are_not_kept():
 def test_different_keys_are_not_merged(endpoint):
     """两个不同 key 的并发调用仍各发各的（去重不能把不同视频串成一个答案）。"""
     cache = VisionCache(ttl_sec=600.0, max_entries=8)
-    config = _config(endpoint)
+    config = _config(endpoint, openai_retry_times=0)
 
     async def scenario() -> None:
         release = _hold_response()
@@ -409,7 +410,7 @@ def test_empty_key_bypasses_the_flight():
 
 def test_cache_disabled_means_no_dedupe_at_all(endpoint):
     """``cache=None``（``vision_cache_enabled=false``）：不去重，4 并发 = 4 次 POST。"""
-    config = _config(endpoint)
+    config = _config(endpoint, openai_retry_times=0)
 
     async def scenario() -> None:
         release = _hold_response()

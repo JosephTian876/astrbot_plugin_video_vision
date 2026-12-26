@@ -17,7 +17,14 @@
       "Gemini 原生注入（旧路径）"
     ],
     "default": "openai_compat",
-    "hint": "openai_compat：插件自己调用下方配置的 OpenAI 兼容接口做视频理解，结果以文字注入对话，主对话模型任意。gemini_native：把视频原生注入当前请求，要求主对话 provider 是 Gemini 系。注意：选 openai_compat 但下面 base_url / api_key / model 没配齐时，运行时会自动降级为 gemini_native，启动日志里告警一次（钩子不再重复告警），因此老配置直接升级不会失效。"
+    "hint": "openai_compat：插件自己调用下方已选提供商或独立配置的 OpenAI 兼容接口做视频理解，结果以文字注入对话，主对话模型任意。gemini_native：把视频原生注入当前请求，要求主对话 provider 是 Gemini 系。注意：选 openai_compat 但既未选提供商且下面 base_url / api_key / model 没配齐时，运行时会自动降级为 gemini_native，启动日志里告警一次（钩子不再重复告警），因此老配置直接升级不会失效。"
+  },
+  "vision_provider_id": {
+    "description": "视觉通道：一键复用 AstrBot 模型提供商（推荐）",
+    "type": "string",
+    "default": "",
+    "_special": "select_provider",
+    "hint": "从 AstrBot 已配置的提供商中一键选择支持视频理解的模型（如 Gemini 系中转/官方），自动复用其接口地址、API Key、模型名、自定义请求头与代理，免手工复制密钥；留空则使用下方手工填写的 openai_base_url / openai_api_key / openai_model。"
   },
   "openai_base_url": {
     "description": "视觉服务接口地址（写全路径）",
@@ -36,8 +43,8 @@
   "openai_model": {
     "description": "视觉模型",
     "type": "string",
-    "default": "gemini-3.8-flash-high",
-    "hint": "必须能看懂视频（Gemini 系等）。视频以 image_url + data:video/*;base64 形态发送（实测 Gemini 系中转站唯一有效格式）。"
+    "default": "gemini-2.5-flash",
+    "hint": "必须能看懂视频（如 gemini-2.5-flash 等支持视频理解的模型；若上方已选 vision_provider_id 且此处保持默认，将优先继承所选提供商的模型名）。视频以 image_url + data:video/*;base64 形态发送。"
   },
   "openai_timeout_sec": {
     "description": "视觉服务超时（秒）",
@@ -50,6 +57,12 @@
     "type": "int",
     "default": 2048,
     "hint": "视觉模型输出的最大 token 数。描述类任务 1024-4096 比较合适。"
+  },
+  "openai_retry_times": {
+    "description": "视觉服务瞬时错误重试次数",
+    "type": "int",
+    "default": 2,
+    "hint": "仅针对 HTTP 429 / 5xx 与瞬时连接抖动执行有界指数退避重试（0–5 次，总耗时严格受 openai_timeout_sec 上限约束）；400/401/403 与 SSL 证书错误不重试。"
   },
   "vision_with_question": {
     "description": "把用户问题一起发给视觉模型",

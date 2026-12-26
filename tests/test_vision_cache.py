@@ -677,7 +677,7 @@ def test_failures_are_never_cached(endpoint, tiny_video, stub_logger):
     """503 不许被缓存：否则一次抖动会被固定成 TTL 内的持续故障。"""
     endpoint.state.status = 503
     cache = VisionCache(ttl_sec=600.0, max_entries=8, clock=_Clock())
-    plugin = make_plugin(endpoint.url, vision_cache=cache)
+    plugin = make_plugin(endpoint.url, vision_cache=cache, openai_retry_times=0)
 
     run_hook(plugin, tiny_video)
     run_hook(plugin, tiny_video)

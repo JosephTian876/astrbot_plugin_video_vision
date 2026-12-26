@@ -32,13 +32,88 @@ Responses 协议，以 ``/chat/completions`` 结尾走 Chat Completions，
 from __future__ import annotations
 
 import asyncio
+import random
 import re
 import time
 import urllib.parse
+import weakref
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
 from .config import DEFAULT_OPENAI_MODEL, VideoConfig
+
+_RETRYABLE_HTTP_STATUSES = frozenset({429, 500, 502, 503, 504})
+_BACKOFF_BASE_SEC = 0.4
+_BACKOFF_MAX_SEC = 4.0
+
+
+class VisionHttpPool:
+    """按 ``(loop, verify_ssl, proxy)`` 复用共享 ``httpx.AsyncClient`` 连接池。
+
+    - 在 AstrBot 单事件循环常驻运行时跨请求复用 TCP/TLS Keep-Alive 连接；
+    - 绑定弱引用事件循环键，避免离线测试多次 ``asyncio.run()`` 时误用已关闭循环的客户端；
+    - 插件 ``terminate()`` 调用 :meth:`aclose` 优雅释放全部底层连接。
+    """
+
+    def __init__(self) -> None:
+        self._by_loop: weakref.WeakKeyDictionary[
+            asyncio.AbstractEventLoop, dict[tuple[bool, str], Any]
+        ] = weakref.WeakKeyDictionary()
+
+    def get_client(
+        self,
+        *,
+        httpx_module: Any,
+        verify_ssl: bool,
+        proxy: str = "",
+    ) -> Any:
+        loop = asyncio.get_running_loop()
+        bucket = self._by_loop.get(loop)
+        if bucket is None:
+            bucket = {}
+            self._by_loop[loop] = bucket
+        key = (bool(verify_ssl), str(proxy or "").strip())
+        client = bucket.get(key)
+        if client is not None and not getattr(client, "is_closed", False):
+            return client
+        kwargs: dict[str, Any] = {
+            "verify": bool(verify_ssl),
+            "limits": httpx_module.Limits(
+                max_connections=16,
+                max_keepalive_connections=8,
+            ),
+        }
+        if key[1]:
+            kwargs["proxy"] = key[1]
+        client = httpx_module.AsyncClient(**kwargs)
+        bucket[key] = client
+        return client
+
+    async def aclose(self) -> None:
+        try:
+            current_loop = asyncio.get_running_loop()
+        except RuntimeError:
+            current_loop = None
+        buckets = list(self._by_loop.items())
+        self._by_loop.clear()
+        for loop, bucket in buckets:
+            for client in list(bucket.values()):
+                if getattr(client, "is_closed", False):
+                    continue
+                if current_loop is not None and loop is current_loop:
+                    try:
+                        await client.aclose()
+                    except Exception:  # noqa: BLE001
+                        pass
+
+
+_SHARED_HTTP_POOL = VisionHttpPool()
+
+
+async def aclose_shared_http_pool() -> None:
+    """释放模块级共享 ``httpx.AsyncClient`` 连接池。"""
+    await _SHARED_HTTP_POOL.aclose()
 
 
 @dataclass(frozen=True)
@@ -318,6 +393,37 @@ def _classify_error(exc: Exception, *, api_key: str = "") -> str:
     return f"视觉服务调用失败: {text[:180]}"
 
 
+def _is_retryable_network_exc(exc: Exception, httpx_module: Any) -> bool:
+    """仅对瞬时传输/连接抖动重试，绝不对 SSL 证书错误或取消异常重试。"""
+    text = f"{type(exc).__name__}: {exc}".lower()
+    if "certificate" in text or "ssl" in text:
+        return False
+    retryable_types = tuple(
+        t
+        for t in (
+            getattr(httpx_module, "ConnectError", None),
+            getattr(httpx_module, "RemoteProtocolError", None),
+            getattr(httpx_module, "ReadError", None),
+            getattr(httpx_module, "WriteError", None),
+        )
+        if isinstance(t, type)
+    )
+    return bool(retryable_types) and isinstance(exc, retryable_types)
+
+
+def _retry_delay_sec(attempt: int, retry_after_header: str = "") -> float:
+    """有界指数退避（尊重合理的 Retry-After，但不超过上限）。"""
+    if retry_after_header:
+        try:
+            parsed = float(retry_after_header.strip())
+            if 0.0 < parsed <= _BACKOFF_MAX_SEC:
+                return parsed
+        except ValueError:
+            pass
+    base = min(_BACKOFF_BASE_SEC * (2**attempt), _BACKOFF_MAX_SEC)
+    return min(_BACKOFF_MAX_SEC, base + random.uniform(0.0, 0.15))
+
+
 async def analyze_video(
     data_uri: str,
     name: str,
@@ -325,8 +431,11 @@ async def analyze_video(
     *,
     config: VideoConfig,
     logger: Any | None = None,
+    http_pool: VisionHttpPool | None = None,
+    extra_headers: Mapping[str, str] | None = None,
+    proxy: str = "",
 ) -> VisionResult:
-    """把单个视频发给 OpenAI 兼容端点做理解。任何失败都返回 ok=False。"""
+    """把单个视频发给 OpenAI 兼容端点做理解（复用连接池 + 有界 429/5xx 指数退避重试）。"""
     log = logger
 
     try:
@@ -340,32 +449,91 @@ async def analyze_video(
 
     kind, url = _resolve_endpoint(config.openai_base_url)
     payload = _build_payload(kind, prompt, data_uri, config)
-    headers = {
-        "Authorization": f"Bearer {config.openai_api_key}",
-        "Content-Type": "application/json",
-    }
+    headers: dict[str, str] = {}
+    if extra_headers:
+        for raw_k, raw_v in extra_headers.items():
+            k = str(raw_k or "").strip()
+            v = str(raw_v or "").strip()
+            if k and v:
+                headers[k] = v
+    headers["Authorization"] = f"Bearer {config.openai_api_key}"
+    headers["Content-Type"] = "application/json"
 
-    async def _post() -> Any:
-        async with httpx.AsyncClient(
-            timeout=httpx.Timeout(config.openai_timeout_sec),
-            verify=config.vision_verify_ssl,
-        ) as client:
-            return await client.post(url, json=payload, headers=headers)
-
+    pool = http_pool if http_pool is not None else _SHARED_HTTP_POOL
+    max_retries = max(0, min(5, int(getattr(config, "openai_retry_times", 2))))
     started = time.monotonic()
-    try:
-        # httpx 的 Timeout 是**分阶段**上限（连接/写入/读取各算各的），
-        # 一个慢速滴灌的端点可以永远碰不到其中任何一条。这里再加一道整体上限，
-        # 确保单个视频最多占用 openai_timeout_sec，不会把整个请求挂死。
-        resp = await asyncio.wait_for(_post(), timeout=config.openai_timeout_sec)
-        elapsed = time.monotonic() - started
-    except Exception as exc:  # noqa: BLE001 - 网络异常一律消化
-        return VisionResult(
-            False,
-            name,
-            reason=_classify_error(exc, api_key=config.openai_api_key),
-            elapsed_sec=time.monotonic() - started,
+    deadline = started + float(config.openai_timeout_sec)
+
+    resp: Any = None
+    for attempt in range(max_retries + 1):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0.05:
+            return VisionResult(
+                False,
+                name,
+                reason="视觉服务请求超时（可调大 openai_timeout_sec 或调小体积闸门）",
+                elapsed_sec=time.monotonic() - started,
+            )
+
+        client = pool.get_client(
+            httpx_module=httpx,
+            verify_ssl=config.vision_verify_ssl,
+            proxy=proxy,
         )
+        try:
+            # httpx 的 Timeout 是**分阶段**上限（连接/写入/读取各算各的），
+            # 一个慢速滴灌的端点可以永远碰不到其中任何一条。这里再加一道整体上限，
+            # 确保单个视频（含全部重试）最多占用 openai_timeout_sec，不会把整个请求挂死。
+            resp = await asyncio.wait_for(
+                client.post(
+                    url,
+                    json=payload,
+                    headers=headers,
+                    timeout=httpx.Timeout(remaining),
+                ),
+                timeout=remaining,
+            )
+        except Exception as exc:  # noqa: BLE001 - 网络异常一律消化
+            if attempt < max_retries and _is_retryable_network_exc(exc, httpx):
+                delay = _retry_delay_sec(attempt)
+                if (deadline - time.monotonic()) > delay + 0.5:
+                    if log is not None:
+                        log.warning(
+                            "[VideoVision] 视觉服务连接抖动，准备第 %d/%d 次重试（%.2fs 后）: %s",
+                            attempt + 1,
+                            max_retries,
+                            delay,
+                            _redact_secret(str(exc), config.openai_api_key)[:120],
+                        )
+                    await asyncio.sleep(delay)
+                    continue
+            return VisionResult(
+                False,
+                name,
+                reason=_classify_error(exc, api_key=config.openai_api_key),
+                elapsed_sec=time.monotonic() - started,
+            )
+
+        if resp.status_code == 200:
+            break
+
+        if attempt < max_retries and resp.status_code in _RETRYABLE_HTTP_STATUSES:
+            delay = _retry_delay_sec(attempt, resp.headers.get("Retry-After", ""))
+            if (deadline - time.monotonic()) > delay + 0.5:
+                if log is not None:
+                    log.warning(
+                        "[VideoVision] 视觉服务返回可重试 HTTP %d，准备第 %d/%d 次重试（%.2fs 后）",
+                        resp.status_code,
+                        attempt + 1,
+                        max_retries,
+                        delay,
+                    )
+                await asyncio.sleep(delay)
+                continue
+        break
+
+    elapsed = time.monotonic() - started
+    assert resp is not None
 
     if resp.status_code != 200:
         snippet = _redact_secret(resp.text[:300], config.openai_api_key) if resp.text else ""
@@ -428,6 +596,9 @@ async def analyze_videos(
     *,
     config: VideoConfig,
     logger: Any | None = None,
+    http_pool: VisionHttpPool | None = None,
+    extra_headers: Mapping[str, str] | None = None,
+    proxy: str = "",
 ) -> list[VisionResult]:
     """并发分析多个视频。
 
@@ -437,7 +608,16 @@ async def analyze_videos(
     """
     prompt = build_vision_prompt(config, question, logger=logger)
     tasks = [
-        analyze_video(uri, name, prompt, config=config, logger=logger)
+        analyze_video(
+            uri,
+            name,
+            prompt,
+            config=config,
+            logger=logger,
+            http_pool=http_pool,
+            extra_headers=extra_headers,
+            proxy=proxy,
+        )
         for name, uri in videos
     ]
     results = await asyncio.gather(*tasks, return_exceptions=True)

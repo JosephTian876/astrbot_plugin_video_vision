@@ -23,9 +23,10 @@ def squash(text: str) -> str:
 
 
 def test_version_is_bumped():
-    """0.4.1：在 0.4.0 基础上合并真实运行可靠性、安全与兼容性加固。"""
-    assert "version: 0.4.1" in METADATA
+    """0.5.0：CEP v2 升级、一键复用提供商、连接池重试与插件市场全仓合规。"""
+    assert "version: 0.5.0" in METADATA
     assert CHANGELOG.startswith("# 更新日志")
+    assert "## 0.5.0" in CHANGELOG
     assert "## 0.4.1" in CHANGELOG
     assert "## 0.4.0" in CHANGELOG
     assert "## 0.3.2" in CHANGELOG
@@ -34,7 +35,8 @@ def test_version_is_bumped():
     assert "## 0.3.0" in CHANGELOG
     assert "## 0.2.1" in CHANGELOG
     # README 也要提一次当前版本（用户第一眼看到的地方），且不许还写着旧版本
-    assert "当前版本 **0.4.1**" in README
+    assert "当前版本 **0.5.0**" in README
+    assert "当前版本 **0.4.1**" not in README
     assert "当前版本 **0.4.0**" not in README
     assert "当前版本 **0.3.2**" not in README
     assert "当前版本 **0.3.1**" not in README
@@ -421,7 +423,7 @@ def test_metadata_yaml_has_the_required_fields():
         assert fields.get(key), f"metadata.yaml 缺少必需字段 {key}"
         assert fields[key] != "|", f"metadata.yaml 的 {key} 是空的块标量"
     assert re.fullmatch(r"\d+\.\d+\.\d+", fields["version"]), fields["version"]
-    assert fields["version"] == "0.4.1"
+    assert fields["version"] == "0.5.0"
     assert fields["repo"].startswith("https://"), fields["repo"]
     assert fields["name"] == "astrbot_plugin_video_vision"
     # 四个必填字段之外，面板展示用的字段也不许丢
@@ -539,23 +541,27 @@ def test_changelog_040_has_no_broken_escapes_and_041_lists_fixes():
 
 
 def test_production_code_never_uses_stdlib_logging():
-    """插件市场日志规范（cloud.astrbot.app）：全部非测试生产代码禁止内置 ``logging``。"""
+    """插件市场全仓 AST 合规门禁（cloud.astrbot.app）：含 tests/ 在内禁止内置 ``logging``。"""
     import ast
 
     skip_dirs = {".git", ".venv", "__pycache__", ".pytest_cache", ".ruff_cache"}
-    prod_files = sorted(
+    all_py_files = sorted(
         path
         for path in REPO.rglob("*.py")
-        if "tests" not in path.relative_to(REPO).parts
-        and not any(part in skip_dirs for part in path.parts)
+        if not any(part in skip_dirs for part in path.parts)
     )
-    assert prod_files, "未扫描到任何生产 .py 文件"
+    assert all_py_files, "未扫描到任何 .py 文件"
 
     offenders: list[str] = []
+    del_offenders: list[str] = []
+    prod_print_offenders: list[str] = []
     astrbot_logger_files: set[str] = set()
-    for path in prod_files:
+    for path in all_py_files:
+        rel_parts = path.relative_to(REPO).parts
         rel = path.relative_to(REPO).as_posix()
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=rel)
+        is_test = "tests" in rel_parts
+        source = path.read_text(encoding="utf-8")
+        tree = ast.parse(source, filename=rel)
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 for alias in node.names:
@@ -565,7 +571,11 @@ def test_production_code_never_uses_stdlib_logging():
                 mod = node.module or ""
                 if mod == "logging" or mod.startswith("logging."):
                     offenders.append(f"{rel}:{node.lineno}: from {mod}")
-                if mod == "astrbot.api" and any(a.name == "logger" for a in node.names):
+                if (
+                    not is_test
+                    and mod == "astrbot.api"
+                    and any(a.name == "logger" for a in node.names)
+                ):
                     astrbot_logger_files.add(rel)
             elif (
                 isinstance(node, ast.Attribute)
@@ -573,8 +583,12 @@ def test_production_code_never_uses_stdlib_logging():
                 and node.value.id == "logging"
             ):
                 offenders.append(f"{rel}:{node.lineno}: logging.{node.attr}")
+            elif isinstance(node, ast.FunctionDef) and node.name == "__del__":
+                del_offenders.append(f"{rel}:{node.lineno}: def __del__")
             elif isinstance(node, ast.Call):
                 fn = node.func
+                if not is_test and isinstance(fn, ast.Name) and fn.id == "print":
+                    prod_print_offenders.append(f"{rel}:{node.lineno}: print()")
                 name = getattr(fn, "attr", None) or getattr(fn, "id", None)
                 if name in {"import_module", "__import__"}:
                     for arg in node.args:
@@ -585,9 +599,21 @@ def test_production_code_never_uses_stdlib_logging():
                                 offenders.append(
                                     f"{rel}:{node.lineno}: {name}({arg.value!r})"
                                 )
+        if not is_test:
+            assert '"plugin_data"' not in source and "'plugin_data'" not in source, (
+                f"{rel} 不应手拼 plugin_data，请使用 StarTools.get_data_dir()"
+            )
 
-    assert offenders == [], "生产代码违规使用内置 logging:\n" + "\n".join(offenders)
+    assert offenders == [], "全仓（含 tests/）违规使用内置 logging:\n" + "\n".join(offenders)
+    assert del_offenders == [], "全仓禁止定义 __del__:\n" + "\n".join(del_offenders)
+    assert prod_print_offenders == [], "生产代码禁止 print():\n" + "\n".join(
+        prod_print_offenders
+    )
     assert {"main.py", "hooks/llm_request.py", "core/injector.py"} <= astrbot_logger_files
+
+    gitattributes = (REPO / ".gitattributes").read_text(encoding="utf-8")
+    assert "docs/architecture.png export-ignore" in gitattributes
+    assert "tests/ export-ignore" in gitattributes
 
 
 def test_architecture_diagram_is_present_linked_and_timeless():

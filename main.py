@@ -17,6 +17,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import inspect
 import os
 import time
 from typing import Any
@@ -53,13 +55,15 @@ from .core.media import (
     sniff_video_mime,
     suffix_of,
 )
-from .core.openai_vision import analyze_video, build_vision_prompt
+from .core.openai_vision import VisionHttpPool, analyze_video, build_vision_prompt
 from .core.placeholder import VIDEO_SUFFIXES, VideoPlaceholder
 from .core.vision_cache import VisionCache
+from .hooks.cep_bridge import VideoVisionCepBridge
 from .hooks.llm_request import (
     handle_llm_request,
     mark_degradation_warned,
     resolve_provider,
+    resolve_vision_provider_config,
 )
 from .hooks.status import VideoVisionStatusAPI
 
@@ -89,14 +93,23 @@ HOOK_PRIORITY = -300000
 
 
 def _resolve_cache_root() -> str:
-    """压缩缓存目录，放在 AstrBot 数据目录下的 plugin_data 里。"""
+    """解析压缩缓存目录：优先走官方 ``StarTools.get_data_dir()``，脱离 AstrBot 时平滑回落。"""
     try:
-        from astrbot.core.utils.astrbot_path import get_astrbot_data_path
+        from astrbot.api.star import StarTools
 
-        base = get_astrbot_data_path()
-    except Exception:  # pragma: no cover - 版本差异兜底
-        base = os.path.join(os.path.expanduser("~"), ".astrbot", "data")
-    return os.path.join(base, "plugin_data", PLUGIN_NAME, "cache")
+        getter = getattr(StarTools, "get_data_dir", None)
+        if callable(getter):
+            data_dir = getter(PLUGIN_NAME)
+            base = str(data_dir or "").strip()
+            if base:
+                return os.path.join(os.path.realpath(base), "cache")
+    except Exception:  # noqa: BLE001 - 独立运行/版本差异兜底
+        pass
+
+    env_dir = str(os.environ.get("VIDEO_VISION_DATA_DIR", "") or "").strip()
+    if env_dir:
+        return os.path.join(os.path.realpath(env_dir), "cache")
+    return os.path.join(os.path.expanduser("~"), ".video_vision", "cache")
 
 
 #: 插件的身份**只**来自 ``metadata.yaml``（AstrBot 4.29.1 起不需要 ``@register``）：
@@ -114,6 +127,8 @@ class VideoVisionPlugin(Star):
     def __init__(self, context: Context, config: dict | None = None):
         super().__init__(context)
 
+        self._terminated: bool = False
+        self.raw_config_obj: Any = config if config is not None else {}
         self.raw_config: dict = dict(config or {})
         # from_mapping_detailed 额外返回「未知 / 拼错的键」与「被上下界收敛的值」
         # —— 0.2.0 对这两类完全静默，用户只会奇怪"为什么配置没生效"。
@@ -245,6 +260,9 @@ class VideoVisionPlugin(Star):
             # 承诺是"只告警一次"：启动这条信息最完整，钩子里不再重复刷
             mark_degradation_warned()
 
+        #: 共享 httpx.AsyncClient 连接池（按事件循环与 SSL/代理复用 TCP/TLS Keep-Alive）
+        self.http_pool: VisionHttpPool = VisionHttpPool()
+
         #: 给「陪伴」宿主（astrbot_plugin_private_companion）的只读状态门面，
         #: 契约见 ``hooks/status.py`` 的模块说明（鸭子类型约定，不是 AstrBot
         #: 官方字段）。**必须是实例属性**：宿主读 ``star_cls.extension_api``，
@@ -252,6 +270,44 @@ class VideoVisionPlugin(Star):
         #: 放在 ``__init__`` 最末尾 —— 上面所有字段此时都已就绪，且本对象只读，
         #: 不参与任何既有路径。
         self.extension_api = VideoVisionStatusAPI(self)
+        #: CEP v2 ``understanding.video`` 通用能力面板桥接（与 v1 只读接口并行兼容）。
+        self.cep_bridge = VideoVisionCepBridge(self, logger=logger)
+
+    async def initialize(self) -> None:
+        """启动时单次探测 CEP v2 宿主并挂载 ``understanding.video`` 面板（无宿主时静默跳过）。"""
+        self._terminated = False
+        self.cep_bridge.try_attach()
+
+    def on_companion_cep_ready(self, extension_api: Any) -> bool:
+        """零轮询 CEP v2 钩子：陪伴宿主启动或热重载时回调挂载。"""
+        if self._terminated:
+            return False
+        return self.cep_bridge.bind(extension_api)
+
+    def apply_runtime_config(self, raw_mapping: dict[str, Any]) -> VideoConfig:
+        """CEP v2 快捷面板修改安全参数后的轻量热更新。"""
+        self.raw_config = dict(raw_mapping)
+        resolved, notices = VideoConfig.from_mapping_detailed(
+            self.raw_config, remember=False
+        )
+        resolved, warnings = resolved.normalized()
+        self.config = resolved
+        self.config_notices = list(notices)
+        self.config_warnings = list(warnings)
+        self.singleflight_effective = bool(
+            self.config.ffmpeg_singleflight
+            and self.config.cache_enabled
+            and self.cache_root
+        )
+        if self.config.vision_cache_enabled:
+            if self.vision_cache is None:
+                self.vision_cache = VisionCache(
+                    ttl_sec=self.config.vision_cache_ttl_sec,
+                    max_entries=self.config.vision_cache_max_entries,
+                )
+        else:
+            self.vision_cache = None
+        return self.config
 
     # ------------------------------------------------------------------ 钩子
     @filter.on_llm_request(priority=HOOK_PRIORITY)
@@ -354,7 +410,7 @@ class VideoVisionPlugin(Star):
                 except Exception as exc:  # noqa: BLE001
                     logger.debug("[VideoVision] /videotest 解析文件路径失败: %s", exc)
                     continue
-                if path and os.path.exists(path):
+                if path and await asyncio.to_thread(os.path.exists, path):
                     logger.debug(
                         "[VideoVision] /videotest 从 File 组件找到视频: %s", name
                     )
@@ -461,13 +517,20 @@ class VideoVisionPlugin(Star):
             多行可读报告（直接回给管理员）。
         """
         cfg = self.config
+        vision_extra_headers: dict[str, str] = {}
+        vision_proxy = ""
+        if cfg.provider_mode == "openai_compat" and cfg.vision_provider_id:
+            cfg, vision_extra_headers, vision_proxy = (
+                await resolve_vision_provider_config(self, cfg)
+            )
+
         # 前置条件先拦掉：文件都不存在就没有"事实"可诊断，报告只有两行。
-        if not os.path.exists(target):
+        if not await asyncio.to_thread(os.path.exists, target):
             return f"{diagnostics.TITLE}\n❌ 文件不存在: {target}"
-        if not os.path.isfile(target):
+        if not await asyncio.to_thread(os.path.isfile, target):
             return f"{diagnostics.TITLE}\n❌ 不是文件: {target}"
 
-        size_mb = file_size_mb(target)
+        size_mb = await asyncio.to_thread(file_size_mb, target)
         # 诊断也走 ffmpeg 专属池：默认池被别的插件/TTS 打满时，这里同样会躺在池队列里
         # 无限等（AUDIT-VV-R9 P1-1 的同一根因），而 ``/videotest`` 是用户排障的第一步。
         # ``limit=0`` 时 ``submit`` 直接退回 ``asyncio.to_thread``，与 0.2.1 等价。
@@ -483,13 +546,14 @@ class VideoVisionPlugin(Star):
             ffmpeg=self.ffmpeg or "",
             ffprobe=self.ffprobe or "",
         )
+        sniffed_mime = await asyncio.to_thread(sniff_video_mime, target)
         # 判决与实际执行吃同一个 MediaPlan（``core/decide.py``）：结论行结构上
         # 不可能再与下面的真实结果分叉（真机证据见 LIVE-TEST §10.2②）。
         plan = classify(
             size_mb=size_mb,
             duration_sec=duration,
             config=cfg,
-            mime_or_suffix=sniff_video_mime(target) or suffix_of(target),
+            mime_or_suffix=sniffed_mime or suffix_of(target),
             has_ffmpeg=bool(self.ffmpeg),
             has_ffprobe=bool(self.ffprobe),
         )
@@ -526,6 +590,25 @@ class VideoVisionPlugin(Star):
         # openai_compat：真实调用一次视觉服务，端到端验证配置与网络
         if mode == "openai_compat" and outcome.ok and outcome.injection is not None:
             prompt = build_vision_prompt(cfg, "", logger=logger)
+            call_extra: dict[str, Any] = {}
+            http_pool = getattr(self, "http_pool", None)
+            if http_pool is not None:
+                call_extra["http_pool"] = http_pool
+            if vision_extra_headers:
+                call_extra["extra_headers"] = vision_extra_headers
+            if vision_proxy:
+                call_extra["proxy"] = vision_proxy
+            try:
+                sig_params = inspect.signature(analyze_video).parameters
+                if not any(
+                    p.kind == inspect.Parameter.VAR_KEYWORD
+                    for p in sig_params.values()
+                ):
+                    call_extra = {
+                        k: v for k, v in call_extra.items() if k in sig_params
+                    }
+            except (TypeError, ValueError):
+                call_extra = {}
             vision = diagnostics.VisionReport.of(
                 await analyze_video(
                     outcome.injection.data_uri,
@@ -533,6 +616,7 @@ class VideoVisionPlugin(Star):
                     prompt,
                     config=cfg,
                     logger=logger,
+                    **call_extra,
                 )
             )
 
@@ -580,16 +664,22 @@ class VideoVisionPlugin(Star):
         )
 
     async def terminate(self) -> None:
-        """插件被停用/卸载时的清理。
-
-        收掉 ffmpeg 的**专属**执行器（``max_workers == ffmpeg_max_concurrency``，
-        见 ``core/limits.SlotLimiter.submit``）：``shutdown(wait=False)`` 不打断
-        在飞的 worker（它们会把自己的 ffmpeg 子进程跑完），只是不再接新任务 ——
-        否则每次重载都会留下 ``limit`` 个永不回收的线程。
-
-        对鸭子类型的替身保持宽松：没有 ``shutdown`` 就不调用（测试/外部注入的
-        限流器不该因为缺一个可选方法而让停用流程抛异常）。
-        """
+        """插件被停用/卸载时的清理（注销 CEP v2、关闭 HTTP 连接池、停用 ffmpeg 池）。"""
+        self._terminated = True
+        bridge = getattr(self, "cep_bridge", None)
+        detach = getattr(bridge, "detach", None)
+        if callable(detach):
+            try:
+                detach()
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("[VideoVision] 注销 CEP v2 桥接失败（已忽略）: %s", exc)
+        http_pool = getattr(self, "http_pool", None)
+        aclose = getattr(http_pool, "aclose", None)
+        if callable(aclose):
+            try:
+                await aclose()
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("[VideoVision] 关闭 HTTP 连接池失败（已忽略）: %s", exc)
         limiter = getattr(self, "limiter", None)
         shutdown = getattr(limiter, "shutdown", None)
         if callable(shutdown):

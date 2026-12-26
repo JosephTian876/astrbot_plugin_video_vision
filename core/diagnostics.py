@@ -146,6 +146,8 @@ class VisionReport:
 
 def missing_credentials(cfg: VideoConfig) -> list[str]:
     """视觉服务三要素里缺失或格式无效的项（凭据齐全性诊断用）。"""
+    if str(getattr(cfg, "vision_provider_id", "") or "").strip():
+        return []
     missing: list[str] = []
     if not cfg.openai_base_url:
         missing.append("openai_base_url")
@@ -162,6 +164,9 @@ def missing_credentials(cfg: VideoConfig) -> list[str]:
 
 def credentials_summary(cfg: VideoConfig) -> str:
     """一行"凭据是否齐全"，供 ``/videotest`` 使用。"""
+    pid = str(getattr(cfg, "vision_provider_id", "") or "").strip()
+    if pid:
+        return f" ✅ 复用 AstrBot 提供商（{pid}）"
     missing = missing_credentials(cfg)
     if not missing:
         return " ✅ base_url / api_key / model 齐全"
