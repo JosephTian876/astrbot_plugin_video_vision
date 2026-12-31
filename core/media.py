@@ -620,16 +620,24 @@ def _open_ref(request: urllib.request.Request, timeout: float) -> Any:
             target += "?" + parsed.query
         conn.request("GET", target, headers=headers)
         resp = conn.getresponse()
-        if not (300 <= resp.status < 400):
-            return resp
-        location = (resp.getheader("Location") or "").strip()
-        resp.close()
-        conn.close()
-        if not location or hop >= MAX_REF_REDIRECTS:
-            raise MediaToolError(
-                "引用视频重定向次数超过上限或缺少 Location 头", kind="other"
-            )
-        url = urllib.parse.urljoin(url, location)
+        if 300 <= resp.status < 400:
+            location = (resp.getheader("Location") or "").strip()
+            resp.close()
+            conn.close()
+            if not location or hop >= MAX_REF_REDIRECTS:
+                raise MediaToolError(
+                    "引用视频重定向次数超过上限或缺少 Location 头", kind="other"
+                )
+            url = urllib.parse.urljoin(url, location)
+            continue
+        if resp.status >= 400:
+            # 与原先 urllib 对 4xx/5xx 抛 HTTPError 的语义对齐：错误页绝不能被
+            # 当成视频正文写盘成功。
+            status = resp.status
+            resp.close()
+            conn.close()
+            raise MediaToolError(f"引用视频下载失败（HTTP {status}）", kind="other")
+        return resp
     raise MediaToolError("引用视频重定向次数超过上限", kind="other")
 
 
