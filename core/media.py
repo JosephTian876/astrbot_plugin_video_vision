@@ -9,7 +9,9 @@
 from __future__ import annotations
 
 import base64
+import functools
 import hashlib
+import http.client
 import ipaddress
 import os
 import shutil
@@ -481,6 +483,10 @@ class _LimitedRedirectHandler(urllib.request.HTTPRedirectHandler):
     max_repeats = MAX_REF_REDIRECTS
     max_redirections = MAX_REF_REDIRECTS
 
+    def __init__(self, binder: "_PinnedDNSRegistry") -> None:
+        super().__init__()
+        self._binder = binder
+
     def redirect_request(
         self,
         req: urllib.request.Request,
@@ -493,7 +499,153 @@ class _LimitedRedirectHandler(urllib.request.HTTPRedirectHandler):
         next_req = super().redirect_request(req, fp, code, msg, headers, newurl)
         if next_req is not None:
             _validate_http_ref_url(next_req.full_url, resolve_dns=True)
+            # 每一跳都重新解析并钉住新 host 的已验证 IP，建连阶段不再问 DNS。
+            _pin_validated_target(self._binder, next_req.full_url)
         return next_req
+
+
+class _PinnedDNSRegistry:
+    """保存"校验阶段已通过 SSRF 筛查"的 host -> IP 列表，供连接层直连。
+
+    ``_validate_http_ref_url`` / ``_resolve_safe_ref_ips`` 只解析并筛查一次；
+    连接层随后**直连这批钉住的 IP**，而不是让操作系统再次解析域名——
+    校验与建连之间被 DNS rebinding 换成内网地址的攻击窗口就此关闭。
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._pinned: dict[str, tuple[str, ...]] = {}
+
+    def pin(self, host: str, ips: "list[str] | tuple[str, ...]") -> None:
+        key = (host or "").strip().lower().rstrip(".")
+        cleaned = tuple(ip for ip in ips if ip)
+        if not key or not cleaned:
+            raise MediaToolError("引用视频地址解析结果无效", kind="other")
+        with self._lock:
+            self._pinned[key] = cleaned
+
+    def get(self, host: str) -> "tuple[str, ...] | None":
+        key = (host or "").strip().lower().rstrip(".")
+        with self._lock:
+            return self._pinned.get(key)
+
+
+def _resolve_safe_ref_ips(
+    host: str, port: int, *, screen: bool = True
+) -> "tuple[str, ...]":
+    """解析 ``host`` 并筛查全部应答；任一 IP 不安全即整体拒绝，返回幸存 IP 列表。
+
+    策略与 ``_validate_http_ref_url(resolve_dns=True)`` 一致，区别在于把
+    通过筛查的 IP 返回给调用方，用于连接阶段钉住（pin）。``screen=False``
+    仅用于 :func:`_is_allowed_test_ref_host` 精确放行的本地测试端点——
+    该钩子已表达"这个 (host, port) 可信"，跳过公网筛查但仍只解析一次。
+    """
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except OSError as exc:
+        raise MediaToolError("引用视频地址域名解析失败", kind="other") from exc
+    ips: list[str] = []
+    for info in infos:
+        sockaddr = info[4]
+        if not sockaddr:
+            continue
+        ip_text = str(sockaddr[0]).split("%", 1)[0]
+        if screen:
+            try:
+                safe = _is_safe_ip(ip_text, allow_fake_ip=True)
+            except ValueError:
+                safe = False
+            if not safe:
+                raise MediaToolError("引用视频地址解析到受限内网 IP", kind="other")
+        if ip_text not in ips:
+            ips.append(ip_text)
+    if not ips:
+        raise MediaToolError("引用视频地址未解析到可用 IP", kind="other")
+    return tuple(ips)
+
+
+def _pin_validated_target(binder: "_PinnedDNSRegistry", url: str) -> None:
+    """校验 ``url`` 并把目标 host 的已验证 IP 钉进 ``binder``（含测试钩子放行）。"""
+    _validate_http_ref_url(url, resolve_dns=False)
+    parsed = urllib.parse.urlsplit(url)
+    host = (parsed.hostname or "").rstrip(".")
+    scheme = (parsed.scheme or "").lower()
+    port = parsed.port or (443 if scheme == "https" else 80)
+    screen = not _is_allowed_test_ref_host(host, port)
+    binder.pin(host, _resolve_safe_ref_ips(host, port, screen=screen))
+
+
+class _PinnedConnectMixin:
+    """直连已钉住的、通过 SSRF 筛查的 IP，绝不重新解析 DNS。"""
+
+    _binder: _PinnedDNSRegistry
+
+    def _dial_pinned(self) -> socket.socket:
+        ips = self._binder.get(self.host)
+        if not ips:
+            # 没有 pin 记录就 fail closed，而不是悄悄重新解析——
+            # 那次重新解析正是本修复要关闭的 TOCTOU 漏洞本身。
+            raise OSError(
+                f"no SSRF-validated DNS entry pinned for host {self.host!r}"
+            )
+        last_exc: Exception | None = None
+        for ip in ips:
+            try:
+                return socket.create_connection((ip, self.port), self.timeout)
+            except OSError as exc:
+                last_exc = exc
+        assert last_exc is not None
+        raise last_exc
+
+
+class _PinnedHTTPConnection(http.client.HTTPConnection, _PinnedConnectMixin):
+    def __init__(self, *args: Any, binder: _PinnedDNSRegistry, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._binder = binder
+
+    def connect(self) -> None:
+        self.sock = self._dial_pinned()
+
+
+class _PinnedHTTPSConnection(http.client.HTTPSConnection, _PinnedConnectMixin):
+    def __init__(self, *args: Any, binder: _PinnedDNSRegistry, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._binder = binder
+
+    def connect(self) -> None:
+        sock = self._dial_pinned()
+        # SNI 与证书校验仍按原域名进行：连接目标换了 IP，身份校验不变。
+        server_hostname = self.host
+        tunnel_host = getattr(self, "_tunnel_host", None)
+        if tunnel_host:
+            server_hostname = tunnel_host
+        self.sock = self._context.wrap_socket(sock, server_hostname=server_hostname)
+
+
+class _PinnedHTTPHandler(urllib.request.HTTPHandler):
+    def __init__(self, binder: _PinnedDNSRegistry) -> None:
+        super().__init__()
+        self._binder = binder
+
+    def http_open(self, req: urllib.request.Request) -> Any:
+        return self.do_open(
+            functools.partial(_PinnedHTTPConnection, binder=self._binder), req
+        )
+
+
+class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
+    def __init__(
+        self, binder: _PinnedDNSRegistry, *, ssl_context: Any = None
+    ) -> None:
+        super().__init__(context=ssl_context)
+        self._binder = binder
+
+    def https_open(self, req: urllib.request.Request) -> Any:
+        return self.do_open(
+            functools.partial(_PinnedHTTPSConnection, binder=self._binder),
+            req,
+            context=self._context,
+        )
 
 
 def _is_http_ref(ref: str) -> bool:
@@ -535,14 +687,29 @@ def _discard(path: Path) -> None:
 
 
 def _open_ref(request: urllib.request.Request, timeout: float) -> Any:
-    """打开引用下载请求（跳数受限且带 DNS/IP SSRF 校验）。
+    """打开引用下载请求（跳数受限且带钉住 IP 的 DNS/IP SSRF 校验）。
+
+    域名只由 ``_resolve_safe_ref_ips`` 解析并筛查**一次**，随后把已验证 IP
+    钉进连接层（含每一跳重定向）；建连阶段不再做任何 DNS 解析，攻击者控制的
+    DNS 无法在校验与建连之间把地址换成内网目标（DNS rebinding TOCTOU）。
 
     独立成函数是为了让测试能替换**唯一**的网络入口：``build_opener`` 返回的
     ``OpenerDirector`` 绕过了 ``urllib.request.urlopen``，monkeypatch 后者是
     拦不住的。生产路径始终走这个函数。
     """
-    _validate_http_ref_url(request.full_url, resolve_dns=True)
-    opener = urllib.request.build_opener(_LimitedRedirectHandler)
+    parsed = urllib.parse.urlsplit(request.full_url)
+    host = (parsed.hostname or "").rstrip(".")
+    scheme = (parsed.scheme or "").lower()
+    port = parsed.port or (443 if scheme == "https" else 80)
+    _validate_http_ref_url(request.full_url, resolve_dns=False)
+    binder = _PinnedDNSRegistry()
+    screen = not _is_allowed_test_ref_host(host, port)
+    binder.pin(host, _resolve_safe_ref_ips(host, port, screen=screen))
+    opener = urllib.request.build_opener(
+        _LimitedRedirectHandler(binder),
+        _PinnedHTTPHandler(binder),
+        _PinnedHTTPSHandler(binder),
+    )
     return opener.open(request, timeout=timeout)
 
 
