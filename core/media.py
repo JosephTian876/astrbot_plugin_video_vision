@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import http.client
 import ipaddress
 import os
 import shutil
@@ -475,25 +476,79 @@ def _is_authorized_local_ref(
         return False
 
 
-class _LimitedRedirectHandler(urllib.request.HTTPRedirectHandler):
-    """把 urllib 的跳数上限从默认 10 收紧到 :data:`MAX_REF_REDIRECTS`，并重检跳转目标。"""
+def _resolve_safe_ref_ips(
+    host: str, port: int, *, screen: bool = True
+) -> "tuple[str, ...]":
+    """解析 ``host`` 并筛查全部应答；任一 IP 不安全即整体拒绝，返回幸存 IP 列表。
 
-    max_repeats = MAX_REF_REDIRECTS
-    max_redirections = MAX_REF_REDIRECTS
+    策略与 ``_validate_http_ref_url(resolve_dns=True)`` 一致；返回的 IP 列表
+    直接交给连接层建连，使"筛查"与"连接"共用同一次解析结果。``screen=False``
+    仅用于 :func:`_is_allowed_test_ref_host` 精确放行的本地测试端点——
+    该钩子已表达"这个 (host, port) 可信"，跳过公网筛查但仍只解析一次。
+    """
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except OSError as exc:
+        raise MediaToolError("引用视频地址域名解析失败", kind="other") from exc
+    ips: list[str] = []
+    for info in infos:
+        sockaddr = info[4]
+        if not sockaddr:
+            continue
+        ip_text = str(sockaddr[0]).split("%", 1)[0]
+        if screen:
+            try:
+                safe = _is_safe_ip(ip_text, allow_fake_ip=True)
+            except ValueError:
+                safe = False
+            if not safe:
+                raise MediaToolError("引用视频地址解析到受限内网 IP", kind="other")
+        if ip_text not in ips:
+            ips.append(ip_text)
+    if not ips:
+        raise MediaToolError("引用视频地址未解析到可用 IP", kind="other")
+    return tuple(ips)
 
-    def redirect_request(
-        self,
-        req: urllib.request.Request,
-        fp: Any,
-        code: int,
-        msg: str,
-        headers: Any,
-        newurl: str,
-    ) -> urllib.request.Request | None:
-        next_req = super().redirect_request(req, fp, code, msg, headers, newurl)
-        if next_req is not None:
-            _validate_http_ref_url(next_req.full_url, resolve_dns=True)
-        return next_req
+
+def _dial_first_reachable(
+    ips: "tuple[str, ...]", port: int, timeout: float
+) -> socket.socket:
+    """按序直连已筛查的 IP；全部失败才抛最后一个 OSError。"""
+    last_exc: OSError | None = None
+    for ip in ips:
+        try:
+            return socket.create_connection((ip, port), timeout)
+        except OSError as exc:
+            last_exc = exc
+    assert last_exc is not None
+    raise last_exc
+
+
+class _PinnedHTTPConnection(http.client.HTTPConnection):
+    """connect 只直连构造时传入的已筛查 IP，绝不重新解析 DNS。"""
+
+    def __init__(
+        self, host: str, port: int, ips: "tuple[str, ...]", timeout: float
+    ) -> None:
+        super().__init__(host, port, timeout=timeout)
+        self._ips = ips
+
+    def connect(self) -> None:
+        self.sock = _dial_first_reachable(self._ips, self.port, self.timeout)
+
+
+class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+    """同 :class:`_PinnedHTTPConnection`；SNI 与证书校验仍按原域名。"""
+
+    def __init__(
+        self, host: str, port: int, ips: "tuple[str, ...]", timeout: float
+    ) -> None:
+        super().__init__(host, port, timeout=timeout)
+        self._ips = ips
+
+    def connect(self) -> None:
+        sock = _dial_first_reachable(self._ips, self.port, self.timeout)
+        self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
 
 
 def _is_http_ref(ref: str) -> bool:
@@ -535,15 +590,55 @@ def _discard(path: Path) -> None:
 
 
 def _open_ref(request: urllib.request.Request, timeout: float) -> Any:
-    """打开引用下载请求（跳数受限且带 DNS/IP SSRF 校验）。
+    """打开引用下载请求：每一跳"解析一次 → 筛查 → 用同一结果直连"的线性流程。
 
-    独立成函数是为了让测试能替换**唯一**的网络入口：``build_opener`` 返回的
-    ``OpenerDirector`` 绕过了 ``urllib.request.urlopen``，monkeypatch 后者是
-    拦不住的。生产路径始终走这个函数。
+    不再经过 urllib 的 opener/handler 栈：那套结构里校验与建连是两次独立的
+    DNS 解析，中间留着 DNS rebinding 的 TOCTOU 窗口。这里解析结果直接交给
+    :class:`_PinnedHTTPConnection` / :class:`_PinnedHTTPSConnection` 建连，
+    重定向则回到循环顶部对新目标重新解析、重新筛查。跳数上限
+    :data:`MAX_REF_REDIRECTS`；返回的 ``http.client.HTTPResponse`` 满足
+    ``download_ref_to`` 所需的 ``headers.get`` / ``read(n)`` / 上下文管理契约。
+
+    独立成函数是为了让测试能替换**唯一**的网络入口。生产路径始终走这个函数。
     """
-    _validate_http_ref_url(request.full_url, resolve_dns=True)
-    opener = urllib.request.build_opener(_LimitedRedirectHandler)
-    return opener.open(request, timeout=timeout)
+    url = request.full_url
+    headers = dict(request.header_items())
+    for hop in range(MAX_REF_REDIRECTS + 1):
+        _validate_http_ref_url(url, resolve_dns=False)
+        parsed = urllib.parse.urlsplit(url)
+        host = (parsed.hostname or "").rstrip(".")
+        scheme = (parsed.scheme or "").lower()
+        port = parsed.port or (443 if scheme == "https" else 80)
+        screen = not _is_allowed_test_ref_host(host, port)
+        ips = _resolve_safe_ref_ips(host, port, screen=screen)
+        if scheme == "https":
+            conn = _PinnedHTTPSConnection(host, port, ips, timeout)
+        else:
+            conn = _PinnedHTTPConnection(host, port, ips, timeout)
+        target = parsed.path or "/"
+        if parsed.query:
+            target += "?" + parsed.query
+        conn.request("GET", target, headers=headers)
+        resp = conn.getresponse()
+        if 300 <= resp.status < 400:
+            location = (resp.getheader("Location") or "").strip()
+            resp.close()
+            conn.close()
+            if not location or hop >= MAX_REF_REDIRECTS:
+                raise MediaToolError(
+                    "引用视频重定向次数超过上限或缺少 Location 头", kind="other"
+                )
+            url = urllib.parse.urljoin(url, location)
+            continue
+        if resp.status >= 400:
+            # 与原先 urllib 对 4xx/5xx 抛 HTTPError 的语义对齐：错误页绝不能被
+            # 当成视频正文写盘成功。
+            status = resp.status
+            resp.close()
+            conn.close()
+            raise MediaToolError(f"引用视频下载失败（HTTP {status}）", kind="other")
+        return resp
+    raise MediaToolError("引用视频重定向次数超过上限", kind="other")
 
 
 def _close_quietly(exc: BaseException) -> None:
